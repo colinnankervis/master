@@ -1,0 +1,64 @@
+Daemon stderr
+=============
+
+The master, simulation, and communication processes write
+troubleshooting lines to stderr. The sample account in this
+repository is sim. On a host where another account runs the
+master, that account takes sim's place in the install command
+and in the logrotate su line.
+
+/var/log is the standard log directory on Linux. It is owned by
+root, so sim cannot create a directory there. Root creates it
+once:
+
+    install -d -o sim -g sim -m 750 /var/log/gamed
+
+-d creates the directory, including parents that are missing.
+-o sets the owner and -g sets the group. -m 750 lets sim create
+files, lets the sim group enter and read, and keeps everyone
+else out. The sim user and the sim group must already exist.
+
+host_id comes from the topology file /etc/gamed/gamed.conf.
+game_id is the catalog id. The files are:
+
+    /var/log/gamed/gamed.<host_id>.log
+    /var/log/gamed/simulation.<host_id>.<game_id>.log
+    /var/log/gamed/communication.<host_id>.<game_id>.log
+
+Stdout and stderr of that process share its file, so the log is
+the whole stream. A terminal keeps the master and both children
+on that terminal. --daemon, and a master whose stderr is already
+a file, use these paths when the directory exists. A pipe stays
+a pipe. The lines are not inserted into MariaDB.
+
+--daemon points stdout and stderr at /dev/null only when
+/var/log/gamed is not a directory. Stdin still goes to /dev/null.
+The parent prints the pid before the child detaches.
+
+A service that stays in the foreground can point its early
+stderr at /var/log/gamed/gamed.log. That capture holds lines
+from before the topology file is read. After that read, the
+process uses the names above. OpenRC, sysvinit, and systemd
+samples are in config/start-up/. docs/start-up.txt is the
+procedure. The samples do not pass --daemon.
+
+Rotation
+--------
+
+/etc/cron.daily/logrotate reads /etc/logrotate.conf and every
+file in /etc/logrotate.d. The sample rule is
+config/logrotate.d/gamed. Install it as /etc/logrotate.d/gamed.
+It rotates /var/log/gamed/*.log weekly, keeps four copies,
+compresses the older ones, and stays quiet when a file is
+missing or empty.
+
+copytruncate copies the file and empties it in place. The master
+keeps writing to the same open file. A rename would need the
+process to reopen the path, and SIGHUP on the master already
+means reload the game pairs.
+
+su sim sim rotates as sim. The directory is owned by that
+account, and logrotate is told to use the account that controls
+it. The log file needs to be readable and writable by sim.
+missingok covers the time before the first line creates a
+log file.

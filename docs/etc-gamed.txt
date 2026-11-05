@@ -1,0 +1,159 @@
+Host files
+==========
+
+Samples live in config/. The account named in them is sim, the
+sample account that runs gamed. Passwords and the control
+key in the samples are placeholders. Replace them before use.
+docs/logging.txt is the stderr directory and the rotate rule.
+docs/start-up.txt is how a terminal, OpenRC, sysvinit, or
+systemd starts gamed. The service samples are
+config/start-up/.
+
+/etc/gamed
+----------
+
+A .conf file is one of these programs. A .cnf file is MariaDB
+provisioning.
+
+The directory is mode 0750. The owner is sim and the group is
+www-data, so the web server can enter and the files that PHP
+must read can be mode 0440. The credential files that only a
+daemon reads are mode 0400.
+
+gamed.conf
+    Mode 0440, group www-data. This file defines the topology.
+    The master reads it at startup. host_id is the host row.
+    display_name is that row's name.
+    bind_address is the control listener and the address where
+    game ports are bound. php_peer is the only address allowed
+    to send a control frame. credential_file is the master's
+    MariaDB option file. game_root is the directory that holds
+    each game directory. The conf is <name>/<name>.conf.
+    control_port is the control
+    listener. game_port_base and game_port_count are the game
+    ports, 9000 and 100 in the sample, which is 9000 through
+    9099. pair and agent are yes or no. A missing line is no.
+    The master reads them once, at startup. pair=yes requires
+    the game port range. pair=no may omit it. Neither line,
+    or both no, exits 2. A token other than yes or no exits 2.
+    A key the master does not know is ignored, and one stderr
+    line names it. A missing
+    required value is a fatal topology file.
+
+gamed.cnf
+    Mode 0400. MariaDB option file for gamed_provision. The
+    master passes it as the client default file. The sample
+    uses the local socket.
+
+simulation.cnf
+    Mode 0400. MariaDB option file for gamed_sim. The simulation
+    logging thread reads it when it has a row to write.
+
+communication.cnf
+    Mode 0400. MariaDB option file for gamed_comm. The
+    communication logging thread reads it.
+
+agent.cnf
+    Mode 0400. MariaDB option file for gamed_agent. The master
+    checks that it is readable when agent=yes and passes the path
+    to the plane host. The plane host and the worker read it for
+    the game agent_log and the script selector. The plane host
+    does not write core.operator_audit. The master writes that
+    table through gamed.cnf.
+
+agent.conf
+    Mode 0400. One catalog config_name per line. gamed
+    reads it when agent=yes. start-agent requires the game's
+    config_name on a line. An empty file does not fail startup.
+
+control.key
+    Mode 0400. One key= line. The value is 64 hex digits, which
+    is 32 bytes. Generate that line with:
+
+        openssl rand -hex 32
+
+    The master reads this file. It compares those bytes with the
+    key on every control frame before it will create, start,
+    stop, restart, or delete a game. The admin pages send that
+    frame. They read their copy from the [control] key in
+    gameweb.cnf, so the same digits go in both files. The master
+    refuses a value of all zeros. While this file is missing or
+    unreadable, the master refuses control messages.
+
+gameweb.cnf
+    Mode 0440, group www-data. PHP reads it. [client] is the
+    gameweb MariaDB login. [control] is the same control-channel
+    secret, one key= line of the 64 hex digits from
+    openssl rand -hex 32. The MariaDB client ignores that
+    section. PHP puts those bytes on the control frame so the
+    pages can drive the master. The web server cannot read
+    control.key, and the master does not read this file, which
+    is why the secret is written twice.
+
+Game config
+-----------
+
+Each game has one file, /home/gamed/<name>/<name>.conf, when
+game_root is /home/gamed. <name> is the config name in the
+catalog. That directory also holds sim/, the simulation working
+directory and the store, and comm/, the communication working
+directory. agent/ may exist. Start does not require it. The
+master creates it, mode 0700, when an agent or a family is added,
+and writes agent/<name>.key mode 0400. <name> is the agent name
+or the family name. The two names share that directory, so one
+name cannot be both. Create refuses when that file is already
+present, including a file left from an earlier row. stderr is
+`catalog <id> agent name taken` or `catalog <id> family name taken`.
+The opcode is cleared and no row is inserted. The file is three lines. key=
+is 64 lowercase hex digits of the raw 32-byte key. host=
+is core.hosts.address for the catalog pair host. port= is the game's
+published port. The game keeps that port
+across stop, failure, and a later start. The master
+writes the file while that port is set. A later
+options file may be
+agent/<agent_name>.conf. Start does not
+create one, and a family does not get one either. Start does require sim and comm to be directories.
+The sample is
+config/game-root/game.conf. The account that runs the master
+must be able to read the conf. A # line is a comment.
+
+ruleset_name
+    Required. ruleset5 is the ruleset this tree runs. The master
+    refuses to spawn when the key is missing or empty, and the
+    simulation exits when the name is unknown or repeated.
+
+root_store_location
+    Required by the master. A path relative to the sim directory
+    beside the conf file. <name>.str is
+    /home/gamed/<name>/sim/<name>.str. An absolute path, an empty
+    segment, . and .. are refused. A child path such as
+    regions/a.str still lands under sim/. The master opens that
+    file and passes the absolute path to the simulation. The
+    simulation does not read this key from the conf file. The
+    old key map_location is refused.
+
+simulation_trace
+    Optional. The master accepts the key and does not use the
+    value. A missing key, or off, leaves the debug trace unbuilt.
+    on builds the higher-rank records and offers the two trace
+    commands to a game master. The high-level simulation log is
+    written either way. Any other value, or a repeated key, makes
+    the simulation exit. A change takes a restart.
+
+flush
+    Optional. The master accepts the key and does not use the
+    value. A missing key, or off, writes nothing. on writes one
+    STR5 file of the cells and the entities. Any other value,
+    including objects, or a repeated key, makes the simulation
+    exit.
+
+pause
+    Optional. The master accepts the key and does not use the
+    value. A missing key, or off, does not offer pause. on offers
+    pause and unpause to any player. gm offers them to a game
+    master. Any other value, or a repeated key, makes the
+    simulation exit.
+
+Any other key is refused by the master, and that game is not
+spawned. The communication daemon reads ruleset_name from the
+same file and does not read the other keys.

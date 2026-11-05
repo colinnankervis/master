@@ -1,0 +1,14 @@
+# Installed as /etc/logrotate.d/gamed.
+# /etc/cron.daily/logrotate reads it. sim is the sample account
+# that owns /var/log/gamed. Use the account that runs gamed.
+
+/var/log/gamed/*.log {
+    weekly
+    rotate 4
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+    su sim sim
+}
