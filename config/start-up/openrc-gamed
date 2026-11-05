@@ -1,0 +1,23 @@
+#!/sbin/openrc-run
+
+# Install as /etc/init.d/gamed.
+# Sample account is sim. Environment is /etc/conf.d/gamed.
+# Starts the foreground program. Do not add --daemon.
+
+name="gamed"
+description="gamed"
+command="/usr/local/bin/gamed"
+command_user="sim:sim"
+command_background=true
+pidfile="/run/gamed.pid"
+error_log="/var/log/gamed/gamed.log"
+supervisor=supervise-daemon
+respawn_delay=5
+# 5 allows several repetitions. Set 1 for one repetition of a
+# role error. 0 means unlimited, and it does not turn respawn off.
+# docs/start-up.txt is the note.
+respawn_max=5
+
+depend() {
+    need net
+}

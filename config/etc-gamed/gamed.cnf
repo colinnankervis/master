@@ -1,0 +1,9 @@
+# Installed as /etc/gamed/gamed.cnf, mode 0400, owner sim.
+# The master passes this file to the MariaDB client.
+# The account is gamed_provision. Replace the password.
+
+[client]
+host=localhost
+socket=/run/mysqld/mysqld.sock
+user=gamed_provision
+password=replace-me

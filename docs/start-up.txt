@@ -1,0 +1,151 @@
+Startup
+=======
+
+The master is the process a service starts. It stays in the
+foreground. The service sends SIGTERM to stop it and SIGHUP to
+reload the game pairs. Samples are in config/start-up/. The
+account in them is sim. docs/etc-gamed.txt is /etc/gamed.
+docs/logging.txt is /var/log/gamed and the rotate rule.
+
+Before the service
+------------------
+
+The pair binaries are installed:
+
+    /usr/local/bin/gamed
+    /usr/local/bin/simulation
+    /usr/local/bin/communication
+
+When agent=yes, the plane host, the worker, and the core are
+installed too. SBCL_HOME is the linkable runtime that saved
+the core. The distro sbcl cannot load it.
+
+    /usr/local/bin/agenthost
+    /usr/local/bin/agentworker
+    /usr/local/bin/agent.core
+
+/etc/gamed holds the topology file and the credential files.
+/var/log/gamed exists, owned by sim, mode 750. MariaDB is
+accepting connections. The master exits when it cannot reach
+the database.
+
+--daemon is the detach path from a shell. The service samples
+start the foreground program. OpenRC command_background,
+start-stop-daemon --background, and systemd Type=simple already
+hold the pid. Passing --daemon there forks a second time.
+
+Each sample points its early stderr at
+/var/log/gamed/gamed.log. That file holds lines from before
+the topology file is read. After that read, the process opens
+/var/log/gamed/gamed.<host_id>.log. Each game's pair opens
+simulation.<host_id>.<game_id>.log and
+communication.<host_id>.<game_id>.log. host_id comes from
+/etc/gamed/gamed.conf. game_id is the catalog id.
+
+A terminal
+----------
+
+From a shell, as sim:
+
+    /usr/local/bin/gamed
+
+stderr stays on the terminal. Ctrl-C is SIGINT. SIGINT and
+SIGTERM run the same shutdown. The shell waits until it
+finishes.
+
+    /usr/local/bin/gamed --daemon
+
+The parent prints the pid and exits. Later lines go to
+gamed.<host_id>.log when /var/log/gamed exists. Stop that
+process with kill -TERM and the pid. After detach, SIGINT
+does not reach it. SIGTERM and SIGHUP still do.
+
+OpenRC
+------
+
+Devuan starts this service with OpenRC. Copy the sample init
+script to /etc/init.d/gamed and the environment file to
+/etc/conf.d/gamed:
+
+    install -m 755 config/start-up/openrc-gamed /etc/init.d/gamed
+    install -m 644 config/start-up/openrc-gamed.conf /etc/conf.d/gamed
+
+OpenRC exports every assignment in /etc/conf.d/gamed, so that
+file has no export keyword. It sets SIMULATION, COMMUNICATION,
+PATH, AGENT_HOST, AGENT_WORKER, AGENT_CORE, AGENT_CNF, and
+SBCL_HOME. supervise-daemon backgrounds the program and writes
+/run/gamed.pid. error_log is the early stderr path.
+respawn_delay and respawn_max restart the master after the
+process dies. They are not the master restarting a pair. Pair
+restart stays inside the master, on SIGCHLD. depend() needs
+net.
+
+A role error exits 2. The audit row and
+/var/log/gamed/gamed.log are the record of that exit.
+respawn_max caps how many times supervise-daemon starts the
+program again. The sample leaves respawn_max at 5. An
+administrator who wants one repetition sets respawn_max=1.
+A value of 0 means unlimited. It does not turn respawn off.
+
+    rc-update add gamed default
+    rc-service gamed start
+    rc-service gamed stop
+    rc-service gamed reload
+
+Stop sends SIGTERM. Reload sends SIGHUP.
+
+sysvinit
+--------
+
+A sysvinit host uses config/start-up/sysvinit-gamed as
+/etc/init.d/gamed. OpenRC and sysvinit share that path, so a
+host installs one of them.
+
+    install -m 755 config/start-up/sysvinit-gamed /etc/init.d/gamed
+    update-rc.d gamed defaults
+
+The script exports SIMULATION, COMMUNICATION, PATH, AGENT_HOST,
+AGENT_WORKER, AGENT_CORE, AGENT_CNF, and SBCL_HOME.
+start-stop-daemon --background forks once. --make-pidfile
+writes /run/gamed.pid. --chuid sim starts the process as sim.
+--output is the early stderr path.
+
+    service gamed start
+    service gamed stop
+    service gamed reload
+    service gamed status
+
+stop uses --retry TERM/15/KILL/5. SIGTERM is the clean
+shutdown. The 15 second wait is longer than the master's own
+reap timeout, so the children are reaped before SIGKILL.
+reload sends SIGHUP and leaves the pid file in place.
+
+systemd
+-------
+
+A systemd host uses config/start-up/gamed.service as
+/etc/systemd/system/gamed.service.
+
+    install -m 644 config/start-up/gamed.service \
+        /etc/systemd/system/gamed.service
+    systemctl daemon-reload
+    systemctl enable --now gamed
+    systemctl stop gamed
+    systemctl reload gamed
+    systemctl status gamed
+
+Type=simple is the foreground program. systemd tracks the pid.
+Type=forking would require --daemon and a pid file. Type=simple
+does not. User and Group are sim. StandardError appends to the
+early stderr path. Environment= sets SIMULATION, COMMUNICATION,
+PATH, AGENT_HOST, AGENT_WORKER, AGENT_CORE, AGENT_CNF, and
+SBCL_HOME in the unit.
+
+Restart=on-failure replaces the master after it crashes.
+RestartSec=5 is the wait. RestartPreventExitStatus=2 leaves
+a role error stopped. Exit 2 is the role error. The audit row
+and /var/log/gamed/gamed.log are the record. A child's crash
+stays inside the master. KillSignal=SIGTERM is the clean shutdown.
+TimeoutStopSec=20 is the deadline before SIGKILL, and it is
+longer than the master's own reap timeout. ExecReload sends
+SIGHUP to the main pid.
