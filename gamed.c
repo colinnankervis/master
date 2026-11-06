@@ -2593,6 +2593,8 @@ static int apply_game_schema(const char *database)
 		" reject_reason VARCHAR(32) NULL DEFAULT NULL,"
 		" affordance_id VARCHAR(32) NULL DEFAULT NULL,"
 		" request_seq BIGINT UNSIGNED NULL DEFAULT NULL,"
+		" world_version BIGINT UNSIGNED NULL DEFAULT NULL,"
+		" agent_version BIGINT UNSIGNED NULL DEFAULT NULL,"
 		" created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,"
 		" PRIMARY KEY (id),"
 		" KEY agent_log_tick (sim_tick, id),"
