@@ -305,7 +305,8 @@ The master allocates the pair's memory after the config is resolved
 and before either child is spawned. There is one anonymous memfd for the control region, and one
 anonymous memfd for the map. The config must name `ruleset_name`
 and `root_store_location`. An empty value counts as missing. The master
-reads that `root_store_location` line, resolves it under `<game>/sim/`,
+leaves `agent-control` unread. Communication dials that `host:port` for GM commands.
+The master reads that `root_store_location` line, resolves it under `<game>/sim/`,
 and opens the descriptor. The
 simulation loads the bytes. A file that omits either key does not
 spawn. The master stops that game: it reaps the pair, sets the
