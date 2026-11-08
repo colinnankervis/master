@@ -1788,7 +1788,7 @@ static int take_game_conf(const char *key, const char *value, void *ctx)
 	int nw;
 
 	if (strcmp(key, "simulation_trace") == 0 || strcmp(key, "flush") == 0 ||
-	    strcmp(key, "pause") == 0)
+	    strcmp(key, "pause") == 0 || strcmp(key, "agent-control") == 0)
 		return 0;
 	if (strcmp(key, "ruleset_name") == 0) {
 		if (m->ruleset_found) {
