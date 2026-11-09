@@ -73,16 +73,19 @@ accept thread owns the socket. A client is another process: the web
 host, or an allowlisted peer.
 
 Opcodes are `create`, `start`, `stop`, `restart`, `delete`,
-`create-agent`, `delete-agent`, `create-family`, and
-`delete-family`. Enumeration of the bytes is
+`create-agent`, `delete-agent`, `start-agent`, `stop-agent`, and
+`restart-agent`. `create-family` and `delete-family` are gone.
+Wire values 8 and 9 stay unused. Start-agent, stop-agent, and
+restart-agent stay 10, 11, and 12. `create-agent` and
+`delete-agent` are the only owner opcodes. Enumeration of the bytes is
 left to the control protocol in the protocol repository. The
 payload is one `proto_control`, including `actor_user_id` after
 the shared key. That id is the `core.users` id of the person who
 asked. Zero is refused and the opcode is cleared. The first five
 opcodes require `application_admin` = 1. The master reads that
 flag through `core.user_is_application_admin`, a definer function,
-and has no `SELECT` on `core.users`. Create-agent, delete-agent,
-create-family, and delete-family allow that admin or a row in
+and has no `SELECT` on `core.users`. Create-agent and delete-agent
+allow that admin or a row in
 `core.membership` with
 `member_role` `master` for this catalog id. Anything else is
 logged as a refused role, the opcode is cleared, and the game is
@@ -102,7 +105,8 @@ A refused control connection is one line on stderr. It names the
 peer and the check that failed: wrong peer, a peer that cannot be
 read, timeout, short read, bad magic, bad version, bad size, bad
 type, bad key, catalog id, or a name field that is too long. Bad
-type is an opcode outside create through delete-family. That
+type is an opcode outside the live set. Wire values 8 and 9
+are unused and refused. That
 check closes the socket before the payload is read, so the
 catalog opcode stays set. The
 key stays off the line. If accept fails while the master is still
@@ -134,11 +138,13 @@ database name, after the tables exist and before the row is marked
 ready. This process does not issue `GRANT`. A failed call leaves
 the database in place and marks the row failed. Delete is the drop.
 The applied tables include `player_profile`, `agent_profile`,
-`family`, and `family_actor`. `communication_log` has a nullable
+`caste`, and `worker_slot`. There is no `family` table and no
+`family_actor`. `communication_log` has `agent_id` and no
+`family_id`. `agent_log` has `agent_id` and `caste_id` and no
 `family_id`. `player_state` is not created. Profile rows are
 edited by PHP. This process inserts `agent_profile` when it
-creates an agent, and it inserts `family` when it creates a
-family. It does not insert `family_actor` rows.
+creates an agent. There is no migration script. The operator
+cleans the live database.
 
 
 Catalog state
@@ -207,8 +213,8 @@ opcode, draws no key, and leaves the state as it is. When the
 port is set, the master draws 32 bytes with `getrandom`, stores SHA-256 of those bytes as 64 lowercase hex
 characters in `agent.key_hash`, and inserts `agent_name` with
 `config_name` equal to that name. Before it draws the key it
-refuses the name when `family.family_name` already has it or
-`<agent_name>.key` is already in the agent directory. A file left
+refuses the name when
+`<agent_name>.key` is already in the agent directory. Key files stay `<name>.key`. A file left
 from an earlier row is enough. Both cases log
 `catalog <id> agent name taken`, clear the opcode, and insert no
 row. The master inserts `operator_audit` with action `create-agent`,
@@ -251,28 +257,8 @@ key. A missing file is success. If the
 unlink fails for another reason, stderr names the path, the game
 is not marked failed, and the opcode is still cleared. It does
 not look for an options file. A live socket is not kicked.
-
-`create-family` uses the same states, the same published-port
-requirement, and the same role rule. The key file is
-`/home/gamed/<config_name>/agent/<family_name>.key`, the same
-three lines as an agent key. The name is refused when
-`agent.agent_name` already has it or `<family_name>.key` is already
-present. A file left from an earlier row is enough. Both cases log
-`catalog <id> family name taken`, clear the opcode, and insert no
-row. The master inserts `operator_audit` with action `create-family`,
-target the database name, and outcome `name-taken`. The actor is
-the host id. Any other create that clears the opcode without
-leaving the row uses outcome `refused`. PHP inserts outcome `ok`
-only after the family row is visible. The master inserts `family` (`family_name`, `key_hash`)
-and does not insert `agent_profile`. Errno 1062, a duplicate
-`family_name`, is the same log line. Rename failure deletes the family row and
-removes the temporary file only when that delete succeeds. The
-catalog state is not changed. The raw key is not logged.
-
-`delete-family` uses the same states. It deletes the family row
-and unlinks the key file. `family_actor` rows go with the foreign
-key. A missing file is success. No such family clears the opcode
-without marking the game failed. A live socket is not kicked.
+Deleting the agent cascades `caste` rows. The host still drops
+those sockets.
 
 
 Port

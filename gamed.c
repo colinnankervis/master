@@ -5,13 +5,13 @@
  * game tables on the provisioning connection, then calls
  * core.grant_game_accounts. Delete sets destroy-requested, stops
  * the pair, drops that database, and calls core.remove_game_row.
- * Create-agent, delete-agent, create-family, and delete-family
- * do not change catalog state. They are agent_opcode values. The
+ * Create-agent and delete-agent do not change catalog state. They
+ * are agent_opcode values. Wire values 8 and 9 are refused. The
  * master that supervises agents writes the key file on this host,
  * under agent/<name>.key. The file is three lines: the raw key,
  * the game host's registered address, and the published port.
  * Create writes it only while a port is published. The raw key is
- * not logged and is not returned. A family uses that same path.
+ * not logged and is not returned.
  * When agent=yes this process posix_spawns agenthost. That
  * child is not a pair and does not receive the pair memfds.
  * The game listener is fd 6. The control memfd is fd 4. Its size
@@ -2530,12 +2530,10 @@ static int apply_game_schema(const char *database)
 		" event_kind VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,"
 		" user_id BIGINT UNSIGNED NULL DEFAULT NULL,"
 		" agent_id BIGINT UNSIGNED NULL DEFAULT NULL,"
-		" family_id BIGINT UNSIGNED NULL DEFAULT NULL,"
 		" created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,"
 		" PRIMARY KEY (id),"
 		" KEY communication_log_user (user_id),"
 		" KEY communication_log_agent (agent_id),"
-		" KEY communication_log_family (family_id),"
 		" CONSTRAINT communication_log_kind CHECK (event_kind IN ('request', 'connection', 'disconnection', 'denial', 'disconnect_client', 'disconnect_idle', 'disconnect_expiry', 'disconnect_second_login', 'disconnect_error', 'disconnect_kick')),"
 		" CONSTRAINT communication_log_user FOREIGN KEY (user_id) REFERENCES core.users (id)"
 		") ENGINE=InnoDB",
@@ -2584,7 +2582,6 @@ static int apply_game_schema(const char *database)
 		" event_kind VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,"
 		" agent_id BIGINT UNSIGNED NULL DEFAULT NULL,"
 		" caste_id BIGINT UNSIGNED NULL DEFAULT NULL,"
-		" family_id BIGINT UNSIGNED NULL DEFAULT NULL,"
 		" action VARCHAR(32) NOT NULL,"
 		" command SMALLINT UNSIGNED NULL DEFAULT NULL,"
 		" target VARCHAR(32) NULL DEFAULT NULL,"
@@ -2620,40 +2617,24 @@ static int apply_game_schema(const char *database)
 		" ON DELETE CASCADE"
 		") ENGINE=InnoDB",
 
-		"CREATE TABLE IF NOT EXISTS `%s`.family ("
-		" id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,"
-		" family_name VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,"
-		" key_hash VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,"
-		" spawn_location VARCHAR(64) NULL DEFAULT NULL,"
-		" created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,"
-		" updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
-		" PRIMARY KEY (id),"
-		" UNIQUE KEY family_name (family_name),"
-		" UNIQUE KEY family_key (key_hash),"
-		" CONSTRAINT family_name_shape CHECK ("
-		" family_name REGEXP '^[A-Za-z][A-Za-z0-9_]{0,31}$')"
-		") ENGINE=InnoDB",
-
 		"CREATE TABLE IF NOT EXISTS `%s`.caste ("
 		" id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,"
-		" family_id BIGINT UNSIGNED NOT NULL,"
+		" agent_id BIGINT UNSIGNED NOT NULL,"
 		" caste_type VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,"
 		" ordinal INT UNSIGNED NOT NULL,"
 		" created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,"
 		" updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
 		" PRIMARY KEY (id),"
-		" UNIQUE KEY caste_ordinal (family_id, caste_type, ordinal),"
+		" UNIQUE KEY caste_ordinal (agent_id, caste_type, ordinal),"
 		" CONSTRAINT caste_type_shape CHECK ("
 		" caste_type REGEXP '^[A-Za-z][A-Za-z0-9_-]{0,31}$'),"
-		" CONSTRAINT caste_family FOREIGN KEY (family_id) REFERENCES `%s`.family (id)"
+		" CONSTRAINT caste_agent FOREIGN KEY (agent_id) REFERENCES `%s`.agent (id)"
 		" ON DELETE CASCADE"
 		") ENGINE=InnoDB",
 
 		"CREATE TABLE IF NOT EXISTS `%s`.worker_slot ("
 		" worker_name VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,"
 		" slot TINYINT UNSIGNED NOT NULL,"
-		" kind TINYINT UNSIGNED NULL,"
-		" agent_id BIGINT UNSIGNED NULL,"
 		" caste_id BIGINT UNSIGNED NULL,"
 		" script VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL,"
 		" created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,"
@@ -2702,10 +2683,19 @@ static int apply_game_schema(const char *database)
 	if (n < 0 || (size_t)n >= sizeof sql || exec_sql(sql) != 0)
 		return -1;
 	for (i = 0; i < sizeof tables / sizeof tables[0]; i++) {
-		if (i == 3 || i == 8 || i == 9 || i == 11)
+		int marks = 0;
+		const char *p;
+
+		for (p = tables[i]; *p != '\0'; p++) {
+			if (p[0] == '%' && p[1] == 's')
+				marks++;
+		}
+		if (marks == 1)
+			n = snprintf(sql, sizeof sql, tables[i], database);
+		else if (marks == 2)
 			n = snprintf(sql, sizeof sql, tables[i], database, database);
 		else
-			n = snprintf(sql, sizeof sql, tables[i], database);
+			return -1;
 		if (n < 0 || (size_t)n >= sizeof sql || exec_sql(sql) != 0)
 			return -1;
 	}
@@ -2722,20 +2712,6 @@ static int apply_game_schema(const char *database)
 		"ALTER TABLE `%s`.communication_log "
 		"ADD CONSTRAINT communication_log_agent "
 		"FOREIGN KEY (agent_id) REFERENCES `%s`.agent (id) "
-		"ON DELETE SET NULL",
-		database, database);
-	if (n < 0 || (size_t)n >= sizeof sql || exec_sql(sql) != 0)
-		return -1;
-	n = snprintf(sql, sizeof sql,
-		"ALTER TABLE `%s`.communication_log "
-		"DROP CONSTRAINT IF EXISTS communication_log_family",
-		database);
-	if (n < 0 || (size_t)n >= sizeof sql || exec_sql(sql) != 0)
-		return -1;
-	n = snprintf(sql, sizeof sql,
-		"ALTER TABLE `%s`.communication_log "
-		"ADD CONSTRAINT communication_log_family "
-		"FOREIGN KEY (family_id) REFERENCES `%s`.family (id) "
 		"ON DELETE SET NULL",
 		database, database);
 	if (n < 0 || (size_t)n >= sizeof sql || exec_sql(sql) != 0)
@@ -3090,7 +3066,7 @@ static int agent_state_ok(const char *state)
 	       strcmp(state, "failed") == 0;
 }
 
-/* The agent or family name rides in config_name. game_name and
+/* The agent name rides in config_name. game_name and
  * database_name lengths are 0. host_id is the supervising master. */
 static int agent_name_from(const struct request *req, char *out, size_t out_n)
 {
@@ -3132,50 +3108,6 @@ static int agent_sql(const char *sql, MYSQL_BIND *params, int nparams,
 	}
 	if (affected != NULL)
 		*affected = mysql_stmt_affected_rows(st);
-	mysql_stmt_close(st);
-	return 0;
-}
-
-/* One bound name. *present is 1 when a row comes back. Logs nothing. */
-static int select_present(const char *sql, const char *name, int *present, int *err)
-{
-	MYSQL_STMT *st;
-	MYSQL_BIND in;
-	MYSQL_BIND out;
-	unsigned long len = 0;
-	unsigned long out_len = 0;
-	int one = 0;
-	int rc;
-
-	*present = 0;
-	*err = 0;
-	if (db_live(&catalog_db) != 0)
-		return -1;
-	st = mysql_stmt_init(catalog_db);
-	if (st == NULL)
-		return -1;
-	bind_str(&in, name, &len);
-	memset(&out, 0, sizeof out);
-	out.buffer_type = MYSQL_TYPE_LONG;
-	out.buffer = &one;
-	out.length = &out_len;
-	if (mysql_stmt_prepare(st, sql, (unsigned long)strlen(sql)) != 0 ||
-	    mysql_stmt_bind_param(st, &in) != 0 ||
-	    mysql_stmt_execute(st) != 0 ||
-	    mysql_stmt_bind_result(st, &out) != 0 ||
-	    mysql_stmt_store_result(st) != 0) {
-		*err = mysql_stmt_errno(st);
-		mysql_stmt_close(st);
-		return -1;
-	}
-	rc = mysql_stmt_fetch(st);
-	if (rc == 0 || rc == MYSQL_DATA_TRUNCATED)
-		*present = 1;
-	else if (rc != MYSQL_NO_DATA) {
-		*err = mysql_stmt_errno(st);
-		mysql_stmt_close(st);
-		return -1;
-	}
 	mysql_stmt_close(st);
 	return 0;
 }
@@ -3526,22 +3458,9 @@ static void do_create_agent(uint64_t id, const struct row *row, const struct req
 		}
 	}
 	{
-		char probe[192];
-		int present = 0;
 		struct stat st;
 
-		n = snprintf(probe, sizeof probe,
-			"SELECT 1 FROM `%s`.family WHERE family_name = ? LIMIT 1",
-			row->database_name);
-		if (n < 0 || (size_t)n >= sizeof probe ||
-		    select_present(probe, name, &present, &err) != 0) {
-			note("catalog %llu agent row errno %d\n",
-				(unsigned long long)id, err);
-			clear_opcode(id);
-			audit_create(row, "create-agent", "refused");
-			return;
-		}
-		if (present != 0 || lstat(final, &st) == 0) {
+		if (lstat(final, &st) == 0) {
 			note("catalog %llu agent name taken\n", (unsigned long long)id);
 			clear_opcode(id);
 			audit_create(row, "create-agent", "name-taken");
@@ -3745,275 +3664,6 @@ static void do_delete_agent(uint64_t id, const struct row *row, const struct req
 			unlink_key(path);
 	}
 	note("catalog %llu agent %s removed\n", (unsigned long long)id, name);
-	clear_opcode(id);
-}
-
-static int delete_family_row(const char *database, const char *name, int *err)
-{
-	char sql[160];
-	MYSQL_BIND b;
-	unsigned long len = 0;
-	int n;
-
-	n = snprintf(sql, sizeof sql,
-		"DELETE FROM `%s`.family WHERE family_name = ?", database);
-	if (n < 0 || (size_t)n >= sizeof sql)
-		return -1;
-	bind_str(&b, name, &len);
-	return agent_sql(sql, &b, 1, NULL, err);
-}
-
-static void do_create_family(uint64_t id, const struct row *row, const struct request *req)
-{
-	uint8_t raw[PROTO_TOKEN_BYTES];
-	unsigned char dig[SHA256_DIGEST_LENGTH];
-	char hex[65];
-	char raw_hex[65];
-	char line[AGENT_KEY_TEXT];
-	char name[33];
-	char dir[512];
-	char tmp[576];
-	char final[576];
-	char game_addr[64];
-	char sql[192];
-	MYSQL_BIND b[2];
-	unsigned long lens[2];
-	int fd = -1;
-	int err = 0;
-	int n;
-	int wrote = 0;
-	const char *fault = NULL;
-
-	memset(raw, 0, sizeof raw);
-	memset(dig, 0, sizeof dig);
-	memset(hex, 0, sizeof hex);
-	memset(raw_hex, 0, sizeof raw_hex);
-	memset(line, 0, sizeof line);
-	if (!agent_state_ok(row->state) || !agent_host_ok(id, row, req)) {
-		reject_state(id, "create-family", row->state);
-		audit_create(row, "create-family", "refused");
-		return;
-	}
-	if (!ident_ok(row->database_name) || reserved_database(row->database_name) ||
-	    !ident_ok(row->config_name)) {
-		note("catalog %llu family database refused\n", (unsigned long long)id);
-		clear_opcode(id);
-		audit_create(row, "create-family", "refused");
-		return;
-	}
-	if (agent_name_from(req, name, sizeof name) != 0) {
-		note("catalog %llu bad family name\n", (unsigned long long)id);
-		clear_opcode(id);
-		audit_create(row, "create-family", "refused");
-		return;
-	}
-	if (agent_dir(row->config_name, dir, sizeof dir) != 0) {
-		clear_opcode(id);
-		audit_create(row, "create-family", "refused");
-		return;
-	}
-	n = snprintf(tmp, sizeof tmp, "%s/.%s.key.tmp", dir, name);
-	{
-		int nf = snprintf(final, sizeof final, "%s/%s.key", dir, name);
-
-		if (n < 0 || (size_t)n >= sizeof tmp || nf < 0 || (size_t)nf >= sizeof final) {
-			note("catalog %llu family path refused\n", (unsigned long long)id);
-			clear_opcode(id);
-			audit_create(row, "create-family", "refused");
-			return;
-		}
-	}
-	{
-		char probe[192];
-		int present = 0;
-		struct stat st;
-
-		n = snprintf(probe, sizeof probe,
-			"SELECT 1 FROM `%s`.agent WHERE agent_name = ? LIMIT 1",
-			row->database_name);
-		if (n < 0 || (size_t)n >= sizeof probe ||
-		    select_present(probe, name, &present, &err) != 0) {
-			note("catalog %llu family row errno %d\n",
-				(unsigned long long)id, err);
-			clear_opcode(id);
-			audit_create(row, "create-family", "refused");
-			return;
-		}
-		if (present != 0 || lstat(final, &st) == 0) {
-			note("catalog %llu family name taken\n", (unsigned long long)id);
-			clear_opcode(id);
-			audit_create(row, "create-family", "name-taken");
-			return;
-		}
-		if (errno != ENOENT) {
-			note("agent key %s: %s\n", final, strerror(errno));
-			clear_opcode(id);
-			audit_create(row, "create-family", "refused");
-			return;
-		}
-	}
-	if (row->host_null || row->port_null || row->port < 1 || row->port > 65535 ||
-	    pair_host_address(row->host_id, game_addr, sizeof game_addr) != 0) {
-		note("catalog %llu family has no port\n", (unsigned long long)id);
-		clear_opcode(id);
-		audit_create(row, "create-family", "refused");
-		return;
-	}
-	if (random_bytes(raw, sizeof raw) != 0) {
-		note("catalog %llu family key errno %d\n",
-			(unsigned long long)id, errno);
-		clear_opcode(id);
-		fault = "refused";
-		goto wipe;
-	}
-	/* The file stores the raw key. key_hash stores SHA-256 of it. */
-	SHA256(raw, sizeof raw, dig);
-	hex_raw(raw, raw_hex);
-	hex_raw(dig, hex);
-	n = agent_key_text(line, sizeof line, raw_hex, game_addr, row->port);
-	if (n < 0) {
-		note("catalog %llu family key was not written\n", (unsigned long long)id);
-		clear_opcode(id);
-		fault = "refused";
-		goto wipe;
-	}
-	fd = open(tmp, O_CREAT | O_EXCL | O_NOFOLLOW | O_WRONLY | O_CLOEXEC, 0400);
-	if (fd < 0) {
-		note("agent key %s: %s\n", tmp, strerror(errno));
-		clear_opcode(id);
-		fault = "refused";
-		goto wipe;
-	}
-	if (write_all(fd, line, (size_t)n) != 0 || fchmod(fd, 0400) != 0 || fsync(fd) != 0) {
-		note("agent key %s: %s\n", tmp, strerror(errno));
-		close(fd);
-		fd = -1;
-		unlink_key(tmp);
-		clear_opcode(id);
-		fault = "refused";
-		goto wipe;
-	}
-	if (close(fd) != 0) {
-		note("agent key %s: %s\n", tmp, strerror(errno));
-		fd = -1;
-		unlink_key(tmp);
-		clear_opcode(id);
-		fault = "refused";
-		goto wipe;
-	}
-	fd = -1;
-	wrote = 1;
-	n = snprintf(sql, sizeof sql,
-		"INSERT INTO `%s`.family (family_name, key_hash) VALUES (?, ?)",
-		row->database_name);
-	if (n < 0 || (size_t)n >= sizeof sql) {
-		unlink_key(tmp);
-		clear_opcode(id);
-		fault = "refused";
-		goto wipe;
-	}
-	bind_str(&b[0], name, &lens[0]);
-	bind_str(&b[1], hex, &lens[1]);
-	if (agent_sql(sql, b, 2, NULL, &err) != 0) {
-		if (err == 1062) {
-			note("catalog %llu family name taken\n", (unsigned long long)id);
-			fault = "name-taken";
-		} else {
-			note("catalog %llu family row errno %d\n",
-				(unsigned long long)id, err);
-			fault = "refused";
-		}
-		unlink_key(tmp);
-		wrote = 0;
-		clear_opcode(id);
-		goto wipe;
-	}
-	wrote = 0;
-	if (rename(tmp, final) != 0) {
-		int saved = errno;
-
-		note("agent key %s: %s\n", final, strerror(saved));
-		if (delete_family_row(row->database_name, name, &err) != 0)
-			note("catalog %llu family row errno %d\n",
-				(unsigned long long)id, err);
-		else
-			unlink_key(tmp);
-		clear_opcode(id);
-		fault = "refused";
-		goto wipe;
-	}
-	fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-	if (fd >= 0) {
-		if (fsync(fd) != 0)
-			note("agent directory %s: %s\n", dir, strerror(errno));
-		close(fd);
-		fd = -1;
-	}
-	note("catalog %llu family %s recorded\n", (unsigned long long)id, name);
-	clear_opcode(id);
-wipe:
-	if (fd >= 0)
-		close(fd);
-	if (wrote)
-		unlink_key(tmp);
-	wipe_agent_key(raw, dig, hex, raw_hex, line);
-	if (fault != NULL)
-		audit_create(row, "create-family", fault);
-}
-
-static void do_delete_family(uint64_t id, const struct row *row, const struct request *req)
-{
-	char name[33];
-	char dir[512];
-	char path[576];
-	char sql[160];
-	MYSQL_BIND b;
-	unsigned long len = 0;
-	my_ulonglong affected = 0;
-	int err = 0;
-	int n;
-
-	if (!agent_state_ok(row->state) || !agent_host_ok(id, row, req)) {
-		reject_state(id, "delete-family", row->state);
-		return;
-	}
-	if (!ident_ok(row->database_name) || reserved_database(row->database_name) ||
-	    !ident_ok(row->config_name)) {
-		note("catalog %llu family database refused\n", (unsigned long long)id);
-		clear_opcode(id);
-		return;
-	}
-	if (agent_name_from(req, name, sizeof name) != 0) {
-		note("catalog %llu bad family name\n", (unsigned long long)id);
-		clear_opcode(id);
-		return;
-	}
-	n = snprintf(sql, sizeof sql, "DELETE FROM `%s`.family WHERE family_name = ?",
-		row->database_name);
-	if (n < 0 || (size_t)n >= sizeof sql) {
-		clear_opcode(id);
-		return;
-	}
-	bind_str(&b, name, &len);
-	if (agent_sql(sql, &b, 1, &affected, &err) != 0) {
-		note("catalog %llu family row errno %d\n", (unsigned long long)id, err);
-		clear_opcode(id);
-		return;
-	}
-	if (affected == 0)
-		note("catalog %llu no such family\n", (unsigned long long)id);
-	n = snprintf(dir, sizeof dir, "%s/%s/agent", topo.game_root, row->config_name);
-	if (topo.game_root[0] != '/' || n < 0 || (size_t)n >= sizeof dir) {
-		note("catalog %llu family path refused\n", (unsigned long long)id);
-	} else {
-		int np = snprintf(path, sizeof path, "%s/%s.key", dir, name);
-
-		if (np < 0 || (size_t)np >= sizeof path)
-			note("catalog %llu family path refused\n", (unsigned long long)id);
-		else
-			unlink_key(path);
-	}
-	note("catalog %llu family %s removed\n", (unsigned long long)id, name);
 	clear_opcode(id);
 }
 
@@ -4371,8 +4021,20 @@ static void do_restart_agent(uint64_t id, const struct row *row, const struct re
 
 static int agent_frame(uint16_t opcode)
 {
+	/* 8 and 9 were create-family and delete-family. They sit inside
+	 * this span and are refused below.
+	 */
 	return opcode >= PROTO_CONTROL_CREATE_AGENT &&
 	       opcode <= PROTO_CONTROL_RESTART_AGENT;
+}
+
+static int agent_opcode_known(uint16_t opcode)
+{
+	return opcode == PROTO_CONTROL_CREATE_AGENT ||
+	       opcode == PROTO_CONTROL_DELETE_AGENT ||
+	       opcode == PROTO_CONTROL_START_AGENT ||
+	       opcode == PROTO_CONTROL_STOP_AGENT ||
+	       opcode == PROTO_CONTROL_RESTART_AGENT;
 }
 
 static void handle_request(const struct request *req)
@@ -4406,10 +4068,14 @@ static void handle_request(const struct request *req)
 				(unsigned long long)req->catalog_id);
 			return;
 		}
+		if (!agent_opcode_known(req->opcode)) {
+			note("catalog %llu agent opcode is not handled\n",
+				(unsigned long long)req->catalog_id);
+			clear_opcode(req->catalog_id);
+			return;
+		}
 		if (req->opcode == PROTO_CONTROL_CREATE_AGENT ||
-		    req->opcode == PROTO_CONTROL_DELETE_AGENT ||
-		    req->opcode == PROTO_CONTROL_CREATE_FAMILY ||
-		    req->opcode == PROTO_CONTROL_DELETE_FAMILY) {
+		    req->opcode == PROTO_CONTROL_DELETE_AGENT) {
 			if (!actor_allowed(req, 1))
 				return;
 		} else if (!actor_allowed(req, 0)) {
@@ -4462,12 +4128,6 @@ static void handle_request(const struct request *req)
 		break;
 	case PROTO_CONTROL_DELETE_AGENT:
 		do_delete_agent(req->catalog_id, &row, req);
-		break;
-	case PROTO_CONTROL_CREATE_FAMILY:
-		do_create_family(req->catalog_id, &row, req);
-		break;
-	case PROTO_CONTROL_DELETE_FAMILY:
-		do_delete_family(req->catalog_id, &row, req);
 		break;
 	case PROTO_CONTROL_START_AGENT:
 		do_start_agent(req->catalog_id, &row, req);
@@ -5366,10 +5026,6 @@ static uint16_t opcode_of(const char *text)
 		return PROTO_CONTROL_CREATE_AGENT;
 	if (strcmp(text, "delete-agent") == 0)
 		return PROTO_CONTROL_DELETE_AGENT;
-	if (strcmp(text, "create-family") == 0)
-		return PROTO_CONTROL_CREATE_FAMILY;
-	if (strcmp(text, "delete-family") == 0)
-		return PROTO_CONTROL_DELETE_FAMILY;
 	if (strcmp(text, "start-agent") == 0)
 		return PROTO_CONTROL_START_AGENT;
 	if (strcmp(text, "stop-agent") == 0)
