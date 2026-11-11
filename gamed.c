@@ -2622,6 +2622,8 @@ static int apply_game_schema(const char *database)
 		" agent_id BIGINT UNSIGNED NOT NULL,"
 		" caste_type VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,"
 		" ordinal INT UNSIGNED NOT NULL,"
+		" display_name VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin"
+		" GENERATED ALWAYS AS (CONCAT(caste_type, '-', ordinal)) STORED,"
 		" created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,"
 		" updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
 		" PRIMARY KEY (id),"
