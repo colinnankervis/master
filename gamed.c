@@ -1,26 +1,35 @@
 /* Master daemon.
  *
  * Listens for one control frame, then updates core.catalog and
- * posix_spawns a simulation/communication pair. Create applies the
- * game tables on the provisioning connection, then calls
- * core.grant_game_accounts. Delete sets destroy-requested, stops
- * the pair, drops that database, and calls core.remove_game_row.
- * Create-agent and delete-agent do not change catalog state. They
- * are agent_opcode values. Wire values 8 and 9 are refused. The
- * master that supervises agents writes the key file on this host,
- * under agent/<name>.key. The file is three lines: the raw key,
- * the game host's registered address, and the published port.
- * Create writes it only while a port is published. The raw key is
- * not logged and is not returned.
- * When agent=yes this process posix_spawns agenthost. That
- * child is not a pair and does not receive the pair memfds.
+ * posix_spawns simulation, communication, and message together.
+ * core_daemons=yes in the topology file is that role.
+ * core_daemons=no starts none of those children. agent=yes
+ * posix_spawns agenthost on this host, including when it is the
+ * only child. That child does not receive their memfds. The keys
+ * pair and triple are refused.
+ * Create applies the game tables on the provisioning connection,
+ * then calls core.grant_game_accounts. Delete sets
+ * destroy-requested, stops the three children, drops that database,
+ * and calls core.remove_game_row. Create-agent and delete-agent do
+ * not change catalog state. They are agent_opcode values. Wire
+ * values 8 and 9 are refused. The master that supervises agents
+ * writes the key file on this host, under agent/<name>.key. The
+ * file is three lines: the raw key, the game host's registered
+ * address, and the published port. Create writes it only while a
+ * port is published. The raw key is not logged and is not returned.
  * The game listener is fd 6. The control memfd is fd 4. Its size
  * is sizeof(struct proto_control_region). One map memfd is fd 5
  * when the game config names a map. The master creates both before
  * spawn and does not map them. The simulation loads the map file.
+ * The same spawn creates two message rings and passes them to
+ * communication and to the message process. Fd 7 is message to
+ * communication. Fd 8 is communication to message. SIGHUP to this
+ * process still restarts the children. SIGHUP to the message
+ * process re-reads team tables.
  */
 
 #include "control/control.h"
+#include "message/bus.h"
 #include "region/region.h"
 
 #include <arpa/inet.h>
@@ -67,6 +76,9 @@ _Static_assert(sizeof(struct proto_control) == 184, "proto_control");
 #define MAP_FD 5
 #define CONTROL_FD 4
 #define SUPERVISOR_FD 3
+/* message writes fd 7. communication writes fd 8. */
+#define MSG_TO_COMM_FD 7
+#define COMM_TO_MSG_FD 8
 #define PLANE_MAX 64
 #define AGENT_CONF_DEFAULT "/etc/gamed/agent.conf"
 #define AGENT_CNF_DEFAULT "/etc/gamed/agent.cnf"
@@ -105,10 +117,13 @@ struct pair {
 	int port;
 	pid_t sim_pid;
 	pid_t comm_pid;
+	pid_t msg_pid;
 	int sim_sup;
 	int comm_sup;
 	int memfd;
 	int mapfd;
+	int to_comm;
+	int to_msg;
 	int stopping;
 	int pending_respawn;
 	int backoff_ms;
@@ -180,6 +195,7 @@ static struct in_addr bind_addr;
 static struct in_addr peer_addr;
 static char sim_path[PATH_MAX];
 static char comm_path[PATH_MAX];
+static char msg_path[PATH_MAX];
 static char plane_path[PATH_MAX];
 static char agent_worker_path[PATH_MAX];
 static char agent_core_path[PATH_MAX];
@@ -216,6 +232,7 @@ static const char *user_name;
 static int daemon_mode;
 static int opt_sim;
 static int opt_comm;
+static int opt_msg;
 static int opt_listen;
 static int opt_pid;
 static int opt_plane;
@@ -223,10 +240,12 @@ static int opt_agent_worker;
 static int opt_agent_core;
 static int opt_agent_cnf;
 static int opt_agent_conf;
-static int role_pair;
+static int role_core_daemons;
 static int role_agent;
-static int role_pair_seen;
+static int role_core_daemons_seen;
 static int role_agent_seen;
+static int legacy_pair;
+static int legacy_triple;
 static int parsing_roles;
 static int clear_agent_column;
 static char ignored_keys[32][64];
@@ -398,9 +417,15 @@ static int take_topology(const char *key, const char *value, void *ctx)
 		t->game_port_base = atoi(value);
 	else if (strcmp(key, "game_port_count") == 0)
 		t->game_port_count = atoi(value);
-	else if (strcmp(key, "pair") == 0) {
+	else if (strcmp(key, "core_daemons") == 0) {
 		if (parsing_roles)
-			take_role(value, &role_pair, &role_pair_seen);
+			take_role(value, &role_core_daemons, &role_core_daemons_seen);
+	} else if (strcmp(key, "pair") == 0) {
+		if (parsing_roles)
+			legacy_pair = 1;
+	} else if (strcmp(key, "triple") == 0) {
+		if (parsing_roles)
+			legacy_triple = 1;
 	} else if (strcmp(key, "agent") == 0) {
 		if (parsing_roles)
 			take_role(value, &role_agent, &role_agent_seen);
@@ -452,37 +477,37 @@ static void role_word(int seen, int role, int neither, char *out, size_t out_n)
 
 static void format_supervise(char *out, size_t out_n)
 {
-	int neither = !role_pair_seen && !role_agent_seen;
-	char pair_word[32];
+	int neither = !role_core_daemons_seen && !role_agent_seen;
+	char core_word[32];
 	char agent_word[32];
 
-	role_word(role_pair_seen, role_pair, neither, pair_word, sizeof pair_word);
+	role_word(role_core_daemons_seen, role_core_daemons, neither, core_word, sizeof core_word);
 	role_word(role_agent_seen, role_agent, neither, agent_word, sizeof agent_word);
-	snprintf(out, out_n, "supervise pair=%s agent=%s\n", pair_word, agent_word);
+	snprintf(out, out_n, "supervise core_daemons=%s agent=%s\n", core_word, agent_word);
 }
 
 /* absent: neither line. none: both resolve to no. refused: a bad token.
  * A master with at least one yes, and no bad token, stays up. */
 static const char *role_outcome(void)
 {
-	if (role_pair == ROLE_BAD || role_agent == ROLE_BAD)
+	if (role_core_daemons == ROLE_BAD || role_agent == ROLE_BAD)
 		return "refused";
-	if (!role_pair_seen && !role_agent_seen)
+	if (!role_core_daemons_seen && !role_agent_seen)
 		return "absent";
-	if (role_pair != ROLE_YES && role_agent != ROLE_YES)
+	if (role_core_daemons != ROLE_YES && role_agent != ROLE_YES)
 		return "none";
-	if (role_pair == ROLE_YES && role_agent == ROLE_YES)
-		return "pair,agent";
-	if (role_pair == ROLE_YES)
-		return "pair";
+	if (role_core_daemons == ROLE_YES && role_agent == ROLE_YES)
+		return "core_daemons,agent";
+	if (role_core_daemons == ROLE_YES)
+		return "core_daemons";
 	return "agent";
 }
 
 static int role_stops(void)
 {
-	if (role_pair == ROLE_BAD || role_agent == ROLE_BAD)
+	if (role_core_daemons == ROLE_BAD || role_agent == ROLE_BAD)
 		return 1;
-	return role_pair != ROLE_YES && role_agent != ROLE_YES;
+	return role_core_daemons != ROLE_YES && role_agent != ROLE_YES;
 }
 
 static int topology_ranges_ok(const struct topology *t)
@@ -495,7 +520,7 @@ static int topology_ranges_ok(const struct topology *t)
 		return 0;
 	if (t->control_port < 1 || t->control_port > 65535)
 		return 0;
-	if (role_pair == ROLE_YES) {
+	if (role_core_daemons == ROLE_YES) {
 		if (t->game_port_base < 1 || t->game_port_count < 1)
 			return 0;
 		end = (long)t->game_port_base + (long)t->game_port_count - 1;
@@ -515,10 +540,12 @@ static int load_topology(struct topology *out, int apply_roles)
 
 	memset(&next, 0, sizeof next);
 	if (apply_roles) {
-		role_pair = ROLE_MISSING;
+		role_core_daemons = ROLE_MISSING;
 		role_agent = ROLE_MISSING;
-		role_pair_seen = 0;
+		role_core_daemons_seen = 0;
 		role_agent_seen = 0;
+		legacy_pair = 0;
+		legacy_triple = 0;
 		ignored_count = 0;
 	}
 	parsing_roles = apply_roles;
@@ -527,6 +554,14 @@ static int load_topology(struct topology *out, int apply_roles)
 		return -1;
 	}
 	parsing_roles = 0;
+	if (apply_roles && (legacy_pair || legacy_triple)) {
+		if (legacy_pair)
+			note("pair is not a role; use core_daemons\n");
+		if (legacy_triple)
+			note("triple is not a role; use core_daemons\n");
+		role_core_daemons = ROLE_BAD;
+		role_core_daemons_seen = 1;
+	}
 	if (apply_roles && role_stops()) {
 		*out = next;
 		return 2;
@@ -616,6 +651,8 @@ static int take_settings(const char *key, const char *value, void *ctx)
 		copy_str(sim_path, sizeof sim_path, value);
 	else if (strcmp(key, "communication") == 0 && !opt_comm)
 		copy_str(comm_path, sizeof comm_path, value);
+	else if (strcmp(key, "message") == 0 && !opt_msg)
+		copy_str(msg_path, sizeof msg_path, value);
 	else if (strcmp(key, "listen") == 0 && !opt_listen)
 		copy_str(listen_override, sizeof listen_override, value);
 	else if (strcmp(key, "pidfile") == 0 && !opt_pid)
@@ -676,17 +713,21 @@ static void resolve_file(char *path, size_t path_n, int from_flag,
 		copy_str(path, path_n, fallback);
 }
 
+static int message_binary(void);
+
 static int binaries_ready(void)
 {
 	const char *home;
 
-	if (role_pair == ROLE_YES) {
+	if (role_core_daemons == ROLE_YES) {
 		resolve_one(sim_path, sizeof sim_path, "SIMULATION", "simulation", 1);
 		resolve_one(comm_path, sizeof comm_path, "COMMUNICATION", "communication", 1);
 		if (access(sim_path, X_OK) != 0 || access(comm_path, X_OK) != 0) {
 			note("simulation or communication binary is missing\n");
 			return -1;
 		}
+		if (message_binary() != 0)
+			return -1;
 	}
 	if (role_agent == ROLE_YES) {
 		resolve_one(plane_path, sizeof plane_path, "AGENT_HOST", "agenthost", 1);
@@ -749,7 +790,7 @@ static void usage(void)
 {
 	note(
 		"usage: gamed [--foreground] [--daemon] [--pidfile PATH]\n"
-		"             [--simulation PATH] [--communication PATH]\n"
+		"             [--simulation PATH] [--communication PATH] [--message PATH]\n"
 		"             [--listen HOST:PORT] [--config PATH] [--user NAME]\n"
 		"             [--agent-host PATH] [--agent-worker PATH] [--agent-core PATH]\n"
 		"              [--agent-cnf PATH] [--agent-config PATH]\n");
@@ -793,6 +834,9 @@ static void parse_args(int argc, char **argv)
 		} else if (strcmp(argv[i], "--communication") == 0 && i + 1 < argc) {
 			copy_str(comm_path, sizeof comm_path, argv[++i]);
 			opt_comm = 1;
+		} else if (strcmp(argv[i], "--message") == 0 && i + 1 < argc) {
+			copy_str(msg_path, sizeof msg_path, argv[++i]);
+			opt_msg = 1;
 		} else if (strcmp(argv[i], "--listen") == 0 && i + 1 < argc) {
 			copy_str(listen_override, sizeof listen_override, argv[++i]);
 			opt_listen = 1;
@@ -1564,7 +1608,8 @@ static struct pair *find_pid(pid_t pid)
 	for (i = 0; i < PAIR_MAX; i++) {
 		if (!pairs[i].used)
 			continue;
-		if (pairs[i].sim_pid == pid || pairs[i].comm_pid == pid)
+		if (pairs[i].sim_pid == pid || pairs[i].comm_pid == pid ||
+		    pairs[i].msg_pid == pid)
 			return &pairs[i];
 	}
 	return NULL;
@@ -1589,6 +1634,8 @@ static struct pair *alloc_pair(uint64_t id, const char *database, const char *co
 		pairs[i].mapfd = -1;
 		pairs[i].sim_sup = -1;
 		pairs[i].comm_sup = -1;
+		pairs[i].to_comm = -1;
+		pairs[i].to_msg = -1;
 		pairs[i].backoff_ms = 1000;
 		copy_str(pairs[i].database_name, sizeof pairs[i].database_name, database);
 		copy_str(pairs[i].config_path, sizeof pairs[i].config_path, config_path);
@@ -1613,6 +1660,8 @@ static void close_pair_fds(struct pair *g)
 	close_fd(&g->mapfd);
 	close_fd(&g->sim_sup);
 	close_fd(&g->comm_sup);
+	close_fd(&g->to_comm);
+	close_fd(&g->to_msg);
 }
 
 static void free_pair(struct pair *g)
@@ -1880,9 +1929,43 @@ static int read_game_conf(const char *config, char *out, size_t out_n,
 	return CONF_OK;
 }
 
+static int init_ring(int fd)
+{
+	void *mem;
+	struct proto_msg_ring *head;
+
+	if (ftruncate(fd, (off_t)PROTO_MSG_BYTES) != 0)
+		return -1;
+	mem = mmap(NULL, PROTO_MSG_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (mem == MAP_FAILED)
+		return -1;
+	memset(mem, 0, PROTO_MSG_BYTES);
+	head = mem;
+	head->magic = PROTO_MSG_MAGIC;
+	head->version = PROTO_MSG_VERSION;
+	head->slot_count = PROTO_MSG_SLOTS;
+	head->slot_bytes = PROTO_MSG_SLOT;
+	if (munmap(mem, PROTO_MSG_BYTES) != 0)
+		return -1;
+	return 0;
+}
+
+/* Resolved at startup when the role is core_daemons. An agent-only host
+ * does not call this.
+ */
+static int message_binary(void)
+{
+	resolve_one(msg_path, sizeof msg_path, "MESSAGE", "message", 1);
+	if (access(msg_path, X_OK) != 0) {
+		note("message binary is missing\n");
+		return -1;
+	}
+	return 0;
+}
+
 static int spawn_child(const char *path, char **argv, const char *cwd,
 		       int sup_fd, int memfd, int mapfd,
-		       int game_fd, int log_fd, pid_t *pid)
+		       int game_fd, int log_fd, int to_comm, int to_msg, pid_t *pid)
 {
 	posix_spawn_file_actions_t fa;
 	posix_spawnattr_t attr;
@@ -1905,20 +1988,30 @@ static int spawn_child(const char *path, char **argv, const char *cwd,
 		posix_spawn_file_actions_adddup2(&fa, log_fd, STDERR_FILENO);
 		posix_spawn_file_actions_addclose(&fa, log_fd);
 	}
-	posix_spawn_file_actions_adddup2(&fa, sup_fd, SUPERVISOR_FD);
-	posix_spawn_file_actions_adddup2(&fa, memfd, CONTROL_FD);
+	if (sup_fd >= 0)
+		posix_spawn_file_actions_adddup2(&fa, sup_fd, SUPERVISOR_FD);
+	if (memfd >= 0)
+		posix_spawn_file_actions_adddup2(&fa, memfd, CONTROL_FD);
 	if (mapfd >= 0)
 		posix_spawn_file_actions_adddup2(&fa, mapfd, MAP_FD);
 	if (game_fd >= 0)
 		posix_spawn_file_actions_adddup2(&fa, game_fd, LISTEN_FD);
-	if (sup_fd != SUPERVISOR_FD)
+	if (to_comm >= 0)
+		posix_spawn_file_actions_adddup2(&fa, to_comm, MSG_TO_COMM_FD);
+	if (to_msg >= 0)
+		posix_spawn_file_actions_adddup2(&fa, to_msg, COMM_TO_MSG_FD);
+	if (sup_fd >= 0 && sup_fd != SUPERVISOR_FD)
 		posix_spawn_file_actions_addclose(&fa, sup_fd);
-	if (memfd != CONTROL_FD)
+	if (memfd >= 0 && memfd != CONTROL_FD)
 		posix_spawn_file_actions_addclose(&fa, memfd);
 	if (mapfd >= 0 && mapfd != MAP_FD)
 		posix_spawn_file_actions_addclose(&fa, mapfd);
 	if (game_fd >= 0 && game_fd != LISTEN_FD)
 		posix_spawn_file_actions_addclose(&fa, game_fd);
+	if (to_comm >= 0 && to_comm != MSG_TO_COMM_FD)
+		posix_spawn_file_actions_addclose(&fa, to_comm);
+	if (to_msg >= 0 && to_msg != COMM_TO_MSG_FD)
+		posix_spawn_file_actions_addclose(&fa, to_msg);
 	spawn_attr(&attr);
 	rc = posix_spawn(pid, path, &fa, &attr, (char *const *)argv, (char *const *)child_env);
 	posix_spawn_file_actions_destroy(&fa);
@@ -1940,6 +2033,9 @@ static int spawn_on(struct pair *g, int listen_fd)
 	int mapfd = -1;
 	int sim_log = -1;
 	int comm_log = -1;
+	int msg_log = -1;
+	int to_comm = -1;
+	int to_msg = -1;
 	char map_path[512];
 	char home[512];
 	char sim_cwd[512];
@@ -1950,6 +2046,7 @@ static int spawn_on(struct pair *g, int listen_fd)
 	int sim_argc = 0;
 	pid_t sim_pid = 0;
 	pid_t comm_pid = 0;
+	pid_t msg_pid = 0;
 	int status = 0;
 	int map_rc;
 	char why[32];
@@ -1972,6 +2069,10 @@ static int spawn_on(struct pair *g, int listen_fd)
 		goto fail;
 	mapfd = memfd_create("gamed-map", MFD_CLOEXEC);
 	if (mapfd < 0)
+		goto fail;
+	to_comm = memfd_create("gamed-to-comm", MFD_CLOEXEC);
+	to_msg = memfd_create("gamed-to-msg", MFD_CLOEXEC);
+	if (to_comm < 0 || to_msg < 0 || init_ring(to_comm) != 0 || init_ring(to_msg) != 0)
 		goto fail;
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sim_sv) != 0)
 		goto fail;
@@ -1997,8 +2098,10 @@ static int spawn_on(struct pair *g, int listen_fd)
 	sim_argv[sim_argc++] = g->config_path;
 	sim_argv[sim_argc++] = NULL;
 	{
-		char *comm_argv[20];
+		char *comm_argv[28];
 		int comm_argc = 0;
+		char *msg_argv[12];
+		int msg_argc = 0;
 
 		comm_argv[comm_argc++] = comm_path;
 		comm_argv[comm_argc++] = "--supervisor-fd";
@@ -2019,17 +2122,34 @@ static int spawn_on(struct pair *g, int listen_fd)
 		comm_argv[comm_argc++] = catalog_text;
 		comm_argv[comm_argc++] = "--config";
 		comm_argv[comm_argc++] = g->config_path;
+		comm_argv[comm_argc++] = "--bus-read-fd";
+		comm_argv[comm_argc++] = "7";
+		comm_argv[comm_argc++] = "--bus-write-fd";
+		comm_argv[comm_argc++] = "8";
 		comm_argv[comm_argc++] = NULL;
 		sim_log = open_pair_log("simulation", g->catalog_id);
 		comm_log = open_pair_log("communication", g->catalog_id);
 		if (spawn_child(sim_path, sim_argv, sim_cwd, sim_sv[1], memfd, mapfd, -1,
-				sim_log, &sim_pid) != 0)
+				sim_log, -1, -1, &sim_pid) != 0)
 			goto fail;
 		if (spawn_child(comm_path, comm_argv, comm_cwd, comm_sv[1], memfd, mapfd,
-				listen_fd, comm_log, &comm_pid) != 0)
+				listen_fd, comm_log, to_comm, to_msg, &comm_pid) != 0)
+			goto fail;
+		msg_argv[msg_argc++] = msg_path;
+		msg_argv[msg_argc++] = "--database";
+		msg_argv[msg_argc++] = g->database_name;
+		msg_argv[msg_argc++] = "--read-fd";
+		msg_argv[msg_argc++] = "8";
+		msg_argv[msg_argc++] = "--write-fd";
+		msg_argv[msg_argc++] = "7";
+		msg_argv[msg_argc++] = NULL;
+		msg_log = open_pair_log("message", g->catalog_id);
+		if (spawn_child(msg_path, msg_argv, home, -1, -1, -1, -1, msg_log, to_comm,
+				to_msg, &msg_pid) != 0)
 			goto fail;
 		close_fd(&sim_log);
 		close_fd(&comm_log);
+		close_fd(&msg_log);
 	}
 	close(listen_fd);
 	listen_fd = -1;
@@ -2041,6 +2161,10 @@ static int spawn_on(struct pair *g, int listen_fd)
 	g->mapfd = mapfd;
 	g->sim_sup = sim_sv[0];
 	g->comm_sup = comm_sv[0];
+	g->to_comm = to_comm;
+	g->to_msg = to_msg;
+	to_comm = -1;
+	to_msg = -1;
 	g->pending_respawn = 0;
 	g->stopping = 0;
 	if (waitpid(sim_pid, &status, WNOHANG) == sim_pid) {
@@ -2051,9 +2175,14 @@ static int spawn_on(struct pair *g, int listen_fd)
 		note_exit(comm_pid, status);
 		comm_pid = 0;
 	}
+	if (msg_pid > 0 && waitpid(msg_pid, &status, WNOHANG) == msg_pid) {
+		note_exit(msg_pid, status);
+		msg_pid = 0;
+	}
 	g->sim_pid = sim_pid;
 	g->comm_pid = comm_pid;
-	if (sim_pid == 0 || comm_pid == 0)
+	g->msg_pid = msg_pid;
+	if (sim_pid == 0 || comm_pid == 0 || msg_pid == 0)
 		goto fail_after;
 	return 0;
 
@@ -2062,12 +2191,17 @@ fail_after:
 		kill(g->sim_pid, SIGKILL);
 	if (g->comm_pid > 0)
 		kill(g->comm_pid, SIGKILL);
+	if (g->msg_pid > 0)
+		kill(g->msg_pid, SIGKILL);
 	if (g->sim_pid > 0)
 		waitpid(g->sim_pid, &status, 0);
 	if (g->comm_pid > 0)
 		waitpid(g->comm_pid, &status, 0);
+	if (g->msg_pid > 0)
+		waitpid(g->msg_pid, &status, 0);
 	g->sim_pid = 0;
 	g->comm_pid = 0;
+	g->msg_pid = 0;
 	close_pair_fds(g);
 	return -1;
 
@@ -2076,11 +2210,22 @@ fail:
 		kill(sim_pid, SIGKILL);
 		waitpid(sim_pid, &status, 0);
 	}
+	if (comm_pid > 0) {
+		kill(comm_pid, SIGKILL);
+		waitpid(comm_pid, &status, 0);
+	}
+	if (msg_pid > 0) {
+		kill(msg_pid, SIGKILL);
+		waitpid(msg_pid, &status, 0);
+	}
 	close_fd(&listen_fd);
 	close_fd(&memfd);
 	close_fd(&mapfd);
+	close_fd(&to_comm);
+	close_fd(&to_msg);
 	close_fd(&sim_log);
 	close_fd(&comm_log);
+	close_fd(&msg_log);
 	close_fd(&sim_sv[0]);
 	close_fd(&sim_sv[1]);
 	close_fd(&comm_sv[0]);
@@ -2208,7 +2353,6 @@ static void reap(void)
 		int status = 0;
 		pid_t pid = waitpid(-1, &status, WNOHANG);
 		struct pair *g;
-		pid_t other = 0;
 
 		if (pid <= 0)
 			break;
@@ -2222,22 +2366,27 @@ static void reap(void)
 			g->sim_pid = 0;
 		if (g->comm_pid == pid)
 			g->comm_pid = 0;
-		if (g->sim_pid == 0 && g->comm_pid == 0) {
+		if (g->msg_pid == pid)
+			g->msg_pid = 0;
+		if (g->sim_pid == 0 && g->comm_pid == 0 && g->msg_pid == 0) {
 			close_pair_fds(g);
 			if (!g->stopping && !atomic_load(&shutting_down)) {
 				g->pending_respawn = 1;
 				g->respawn_at = mono_ms() + g->backoff_ms;
 				if (g->backoff_ms < 30000)
 					g->backoff_ms *= 2;
-				note("catalog %llu pair exited; replacing\n",
+				note("catalog %llu core_daemons exited; replacing\n",
 					(unsigned long long)g->catalog_id);
 			}
 			continue;
 		}
 		if (!g->stopping) {
-			other = g->sim_pid > 0 ? g->sim_pid : g->comm_pid;
-			if (other > 0)
-				kill(other, SIGTERM);
+			if (g->sim_pid > 0)
+				kill(g->sim_pid, SIGTERM);
+			if (g->comm_pid > 0)
+				kill(g->comm_pid, SIGTERM);
+			if (g->msg_pid > 0)
+				kill(g->msg_pid, SIGTERM);
 		}
 	}
 }
@@ -2279,26 +2428,31 @@ static void stop_processes(struct pair *g)
 		kill(g->sim_pid, SIGTERM);
 	if (g->comm_pid > 0)
 		kill(g->comm_pid, SIGTERM);
+	if (g->msg_pid > 0)
+		kill(g->msg_pid, SIGTERM);
 	deadline = mono_ms() + (kill_fast ? 0 : 10000);
 	pause.tv_sec = 0;
 	pause.tv_nsec = 50000000;
-	while ((g->sim_pid > 0 || g->comm_pid > 0) && mono_ms() < deadline) {
+	while ((g->sim_pid > 0 || g->comm_pid > 0 || g->msg_pid > 0) && mono_ms() < deadline) {
 		drain_signals(1);
 		reap();
-		if (g->sim_pid > 0 || g->comm_pid > 0)
+		if (g->sim_pid > 0 || g->comm_pid > 0 || g->msg_pid > 0)
 			nanosleep(&pause, NULL);
 	}
 	if (g->sim_pid > 0)
 		kill(g->sim_pid, SIGKILL);
 	if (g->comm_pid > 0)
 		kill(g->comm_pid, SIGKILL);
+	if (g->msg_pid > 0)
+		kill(g->msg_pid, SIGKILL);
 	deadline = mono_ms() + 2000;
-	while ((g->sim_pid > 0 || g->comm_pid > 0) && mono_ms() < deadline) {
+	while ((g->sim_pid > 0 || g->comm_pid > 0 || g->msg_pid > 0) && mono_ms() < deadline) {
 		reap();
 		nanosleep(&pause, NULL);
 	}
 	g->sim_pid = 0;
 	g->comm_pid = 0;
+	g->msg_pid = 0;
 	close_pair_fds(g);
 }
 
@@ -2679,7 +2833,8 @@ static int apply_game_schema(const char *database)
 		" id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,"
 		" name VARCHAR(64) NOT NULL,"
 		" created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,"
-		" PRIMARY KEY (id)"
+		" PRIMARY KEY (id),"
+		" UNIQUE KEY team_name (name)"
 		") ENGINE=InnoDB",
 
 		"CREATE TABLE IF NOT EXISTS `%s`.team_member ("
@@ -2687,9 +2842,22 @@ static int apply_game_schema(const char *database)
 		" login_type TINYINT NOT NULL,"
 		" login_id BIGINT UNSIGNED NOT NULL,"
 		" PRIMARY KEY (team_id, login_type, login_id),"
+		" UNIQUE KEY team_member_login (login_type, login_id),"
 		" CONSTRAINT team_member_type CHECK (login_type IN (1, 2)),"
 		" CONSTRAINT team_member_team FOREIGN KEY (team_id) REFERENCES `%s`.team (id)"
 		" ON DELETE CASCADE"
+		") ENGINE=InnoDB",
+
+		"CREATE TABLE IF NOT EXISTS `%s`.message_log ("
+		" id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,"
+		" event_kind VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,"
+		" team_id BIGINT UNSIGNED NULL DEFAULT NULL,"
+		" detail VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NULL DEFAULT NULL,"
+		" created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+		" PRIMARY KEY (id),"
+		" KEY message_log_team (team_id),"
+		" CONSTRAINT message_log_kind CHECK (event_kind IN "
+		"('start', 'stop', 'reload', 'forward', 'drop'))"
 		") ENGINE=InnoDB"
 	};
 	char sql[4096];
@@ -4058,6 +4226,29 @@ static int agent_opcode_known(uint16_t opcode)
 	       opcode == PROTO_CONTROL_RESTART_AGENT;
 }
 
+/* Signals the message child only. Catalog state stays as it is. */
+static void do_reload_teams(uint64_t id, const struct row *row, const struct request *req)
+{
+	struct pair *g;
+
+	if (!host_ok(row, req) || !names_ok(row, req)) {
+		note("catalog %llu reload-teams does not match\n", (unsigned long long)id);
+		clear_opcode(id);
+		return;
+	}
+	g = find_id(id);
+	if (g == NULL || g->msg_pid <= 0) {
+		note("catalog %llu message process is not running\n", (unsigned long long)id);
+		clear_opcode(id);
+		return;
+	}
+	if (kill(g->msg_pid, SIGHUP) != 0)
+		note("catalog %llu message process: %s\n", (unsigned long long)id, strerror(errno));
+	else
+		note("catalog %llu teams reread\n", (unsigned long long)id);
+	clear_opcode(id);
+}
+
 static void handle_request(const struct request *req)
 {
 	struct row row;
@@ -4102,9 +4293,30 @@ static void handle_request(const struct request *req)
 		} else if (!actor_allowed(req, 0)) {
 			return;
 		}
+	} else if (req->opcode == PROTO_CONTROL_RELOAD_TEAMS) {
+		if (role_core_daemons != ROLE_YES) {
+			note("catalog %llu core_daemons is not supervised\n",
+				(unsigned long long)req->catalog_id);
+			clear_opcode(req->catalog_id);
+			return;
+		}
+		if (row.opcode_null) {
+			note("catalog %llu opcode is already clear\n",
+				(unsigned long long)req->catalog_id);
+			return;
+		}
+		if (opcode_of(row.opcode) != req->opcode) {
+			note("catalog %llu opcode does not match the frame\n",
+				(unsigned long long)req->catalog_id);
+			return;
+		}
+		if (!actor_allowed(req, 1))
+			return;
+		do_reload_teams(req->catalog_id, &row, req);
+		return;
 	} else {
-		if (role_pair != ROLE_YES) {
-			note("catalog %llu pair is not supervised\n",
+		if (role_core_daemons != ROLE_YES) {
+			note("catalog %llu core_daemons is not supervised\n",
 				(unsigned long long)req->catalog_id);
 			clear_opcode(req->catalog_id);
 			return;
@@ -4334,6 +4546,20 @@ static const char *read_fail(int rd)
 	return "short read";
 }
 
+/* 8 and 9 stay refused. reload-teams is 13. */
+static int control_type_ok(uint16_t type)
+{
+	if (type >= PROTO_CONTROL_CREATE && type <= PROTO_CONTROL_DELETE)
+		return 1;
+	if (type == PROTO_CONTROL_CREATE_AGENT || type == PROTO_CONTROL_DELETE_AGENT)
+		return 1;
+	if (type >= PROTO_CONTROL_START_AGENT && type <= PROTO_CONTROL_RESTART_AGENT)
+		return 1;
+	if (type == PROTO_CONTROL_RELOAD_TEAMS)
+		return 1;
+	return 0;
+}
+
 static void refuse_control(int fd, const char *peer, const char *why)
 {
 	note("refused %s: %s\n", peer, why);
@@ -4393,8 +4619,7 @@ static void *accept_main(void *unused)
 			why = "bad version";
 		else if (frame.nbytes != sizeof body)
 			why = "bad size";
-		else if (frame.type < PROTO_CONTROL_CREATE ||
-			 frame.type > PROTO_CONTROL_RESTART_AGENT)
+		else if (!control_type_ok(frame.type))
 			why = "bad type";
 		else {
 			rd = read_full(fd, &body, sizeof body);
@@ -4468,11 +4693,11 @@ static int register_host(MYSQL *db)
 {
 	static const char insert_sql[] =
 		"INSERT INTO core.hosts (host_id, display_name, address, control_port, "
-		"pair_supervise, agent_supervise, heartbeat) "
+		"core_daemons_supervise, agent_supervise, heartbeat) "
 		"VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())";
 	static const char update_sql[] =
 		"UPDATE core.hosts SET display_name = ?, address = ?, control_port = ?, "
-		"pair_supervise = ?, agent_supervise = ?, heartbeat = UTC_TIMESTAMP() "
+		"core_daemons_supervise = ?, agent_supervise = ?, heartbeat = UTC_TIMESTAMP() "
 		"WHERE host_id = ?";
 	static int logged = 0;
 	MYSQL_STMT *st;
@@ -4481,13 +4706,13 @@ static int register_host(MYSQL *db)
 	unsigned long name_len = 0;
 	unsigned long addr_len = 0;
 	unsigned int port_param;
-	unsigned int pair_flag;
+	unsigned int core_flag;
 	unsigned int agent_flag;
 	unsigned int err;
 	const char *sql = insert_sql;
 
 	port_param = (unsigned int)control_port_live;
-	pair_flag = role_pair == ROLE_YES ? 1u : 0u;
+	core_flag = role_core_daemons == ROLE_YES ? 1u : 0u;
 	agent_flag = role_agent == ROLE_YES ? 1u : 0u;
 
 	if (db == NULL)
@@ -4499,7 +4724,7 @@ static int register_host(MYSQL *db)
 	bind_str(&b[1], topo.display_name, &name_len);
 	bind_str(&b[2], topo.bind_address, &addr_len);
 	bind_u32(&b[3], &port_param);
-	bind_u32(&b[4], &pair_flag);
+	bind_u32(&b[4], &core_flag);
 	bind_u32(&b[5], &agent_flag);
 	if (mysql_stmt_prepare(st, sql, (unsigned long)strlen(sql)) != 0 ||
 	    mysql_stmt_bind_param(st, b) != 0 ||
@@ -4521,7 +4746,7 @@ static int register_host(MYSQL *db)
 		bind_str(&b[0], topo.display_name, &name_len);
 		bind_str(&b[1], topo.bind_address, &addr_len);
 		bind_u32(&b[2], &port_param);
-		bind_u32(&b[3], &pair_flag);
+		bind_u32(&b[3], &core_flag);
 		bind_u32(&b[4], &agent_flag);
 		bind_str(&b[5], topo.host_id, &host_len);
 		if (mysql_stmt_prepare(st, sql, (unsigned long)strlen(sql)) != 0 ||
@@ -4797,8 +5022,8 @@ static void shutdown_master(void)
 	stop_all_planes();
 	/* A ready or failed row with no slot is the same case startup
 	 * recovers. Opcode is left as it stands. An agent-only master
-	 * does not sweep pair state. */
-	if (role_pair == ROLE_YES)
+	 * does not sweep game state. */
+	if (role_core_daemons == ROLE_YES)
 		reconcile_ready();
 	if (catalog_db != NULL) {
 		mysql_close(catalog_db);
@@ -4877,9 +5102,10 @@ static void banner(void)
 	note("%s", line);
 	if (!daemon_mode) {
 		note("foreground\n");
-		if (role_pair == ROLE_YES) {
+		if (role_core_daemons == ROLE_YES) {
 			note("simulation:     %s\n", sim_path);
 			note("communication:  %s\n", comm_path);
+			note("message:        %s\n", msg_path);
 		}
 		if (role_agent == ROLE_YES) {
 			note("plane host:     %s\n", plane_path);
@@ -5004,7 +5230,7 @@ int main(int argc, char **argv)
 	if (catalog_db == NULL)
 		return 1;
 	write_supervise_audit();
-	if (role_pair == ROLE_YES &&
+	if (role_core_daemons == ROLE_YES &&
 	    (reconcile_ready() != 0 || release_opcodes() != 0))
 		return 1;
 	if (role_agent == ROLE_YES &&
@@ -5053,6 +5279,8 @@ static uint16_t opcode_of(const char *text)
 		return PROTO_CONTROL_STOP_AGENT;
 	if (strcmp(text, "restart-agent") == 0)
 		return PROTO_CONTROL_RESTART_AGENT;
+	if (strcmp(text, "reload-teams") == 0)
+		return PROTO_CONTROL_RELOAD_TEAMS;
 	return 0;
 }
 

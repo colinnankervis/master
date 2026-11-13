@@ -3,18 +3,19 @@ Startup
 
 The master is the process a service starts. It stays in the
 foreground. The service sends SIGTERM to stop it and SIGHUP to
-reload the game pairs. Samples are in config/start-up/. The
+reload the games. Samples are in config/start-up/. The
 account in them is sim. docs/etc-gamed.txt is /etc/gamed.
 docs/logging.txt is /var/log/gamed and the rotate rule.
 
 Before the service
 ------------------
 
-The pair binaries are installed:
+When core_daemons=yes, these binaries are installed:
 
     /usr/local/bin/gamed
     /usr/local/bin/simulation
     /usr/local/bin/communication
+    /usr/local/bin/message
 
 When agent=yes, the plane host, the worker, and the core are
 installed too. SBCL_HOME is the linkable runtime that saved
@@ -37,9 +38,10 @@ hold the pid. Passing --daemon there forks a second time.
 Each sample points its early stderr at
 /var/log/gamed/gamed.log. That file holds lines from before
 the topology file is read. After that read, the process opens
-/var/log/gamed/gamed.<host_id>.log. Each game's pair opens
-simulation.<host_id>.<game_id>.log and
-communication.<host_id>.<game_id>.log. host_id comes from
+/var/log/gamed/gamed.<host_id>.log. Each game's core_daemons open
+simulation.<host_id>.<game_id>.log,
+communication.<host_id>.<game_id>.log, and
+message.<host_id>.<game_id>.log. host_id comes from
 /etc/gamed/gamed.conf. game_id is the catalog id.
 
 A terminal
@@ -76,7 +78,7 @@ PATH, AGENT_HOST, AGENT_WORKER, AGENT_CORE, AGENT_CNF, and
 SBCL_HOME. supervise-daemon backgrounds the program and writes
 /run/gamed.pid. error_log is the early stderr path.
 respawn_delay and respawn_max restart the master after the
-process dies. They are not the master restarting a pair. Pair
+process dies. They are not the master restarting core_daemons. core_daemons
 restart stays inside the master, on SIGCHLD. depend() needs
 net.
 

@@ -2,15 +2,19 @@ gamed
 =====
 
 gamed is the supervisor. It is the parent. One process on each game host. It has no
-public port. It talks to the LAN. When `pair=yes` it spawns one
-simulation daemon and one communication daemon for a game. The two
-are always a pair. When `agent=yes` it spawns `agenthost`.
+public port. It talks to the LAN. When `core_daemons=yes` it spawns
+simulation, communication, and message for a game. Those children always
+run together. `core_daemons=no` starts none of them. When `agent=yes` it
+spawns `agenthost`, and that may be the only child on this host.
+A host may run the core daemons and the agent, the core daemons alone, or the
+agent alone. The keys `pair` and `triple` are refused. The rings are
+`docs/architecture/ruleset6.md`.
 It does not spawn a map daemon or a lock daemon.
 
 The name `sim_engine` is retired. This program is gamed, the supervisor. The
 name `sim_worker` is retired too. Scheduled, spurious, and
 player-event work are threads inside the simulation daemon. The
-master does not spawn those threads, and it has no rings.
+master does not spawn those threads.
 
 Protocol layouts live in the protocol repository. The listener this
 process opens for the web is the control protocol. The view protocol
@@ -20,7 +24,7 @@ header. This file does not enumerate its bytes.
 The plane host and the worker live in the agent repository.
 `agentworker` is a client of the communication daemon. When
 `agent=yes` this process spawns `agenthost` and reaps it.
-That child does not receive the pair memfds.
+That child does not receive the core_daemons memfds.
 
 Devuan starts services with OpenRC or sysvinit. A systemd unit is the
 same idea on a host that uses systemd. In every case the launcher
@@ -39,7 +43,7 @@ peer list is empty, it does not open the control listener. Once
 that listener is open, the logging thread registers this host in
 `core`: host id, display name, address, and heartbeat. It then
 refreshes that timestamp about once a minute, and the timestamp of
-every game whose pair is still alive. The games list treats a
+every game whose core_daemons are still alive. The games list treats a
 heartbeat older than a minute as stale, so the first write happens
 before that wait. On a clean shutdown the last heartbeat is left
 as it stands. Each game keeps its published port, and the
@@ -47,7 +51,7 @@ live games are marked stopped. The list drops the host
 when that timestamp is a minute old.
 
 Process startup opens the logging connection, then the control
-listener, before any child exists. A pair is spawned when this host
+listener, before any child exists. The core_daemons are spawned when this host
 accepts a game.
 
 
@@ -73,18 +77,22 @@ accept thread owns the socket. A client is another process: the web
 host, or an allowlisted peer.
 
 Opcodes are `create`, `start`, `stop`, `restart`, `delete`,
-`create-agent`, `delete-agent`, `start-agent`, `stop-agent`, and
-`restart-agent`. `create-family` and `delete-family` are gone.
-Wire values 8 and 9 stay unused. Start-agent, stop-agent, and
-restart-agent stay 10, 11, and 12. `create-agent` and
-`delete-agent` are the only owner opcodes. Enumeration of the bytes is
+`create-agent`, `delete-agent`, `start-agent`, `stop-agent`,
+`restart-agent`, and `reload-teams`. `create-family` and
+`delete-family` are gone. Wire values 8 and 9 stay unused.
+Start-agent, stop-agent, and restart-agent stay 10, 11, and 12.
+`reload-teams` is 13. `create-agent` and `delete-agent` may be
+sent by a game master of that catalog id. `reload-teams` may
+also be sent by that admin or that game master. It is a catalog
+opcode, not an agent opcode. It signals the message child and
+does not change catalog state. Enumeration of the bytes is
 left to the control protocol in the protocol repository. The
 payload is one `proto_control`, including `actor_user_id` after
 the shared key. That id is the `core.users` id of the person who
 asked. Zero is refused and the opcode is cleared. The first five
 opcodes require `application_admin` = 1. The master reads that
 flag through `core.user_is_application_admin`, a definer function,
-and has no `SELECT` on `core.users`. Create-agent and delete-agent
+and has no `SELECT` on `core.users`. Create-agent, delete-agent, and reload-teams
 allow that admin or a row in
 `core.membership` with
 `member_role` `master` for this catalog id. Anything else is
@@ -92,7 +100,7 @@ logged as a refused role, the opcode is cleared, and the game is
 not marked failed. A database error on the role check does the
 same. A login hint cannot parse as one of these. `delete` is the
 teardown request. The master writes `destroy-requested`, stops
-the pair, drops that database, and then removes the catalog row.
+the core_daemons, drops that database, and then removes the catalog row.
 That is the only drop.
 
 The web inserts or updates the catalog opcode, sends one control
@@ -124,7 +132,7 @@ host. This master accepts it only if it is that host. It checks the
 config name, joins `/home/gamed/<name>/<name>.conf`, rejects escape or a
 missing file, and rejects a second ready game on that config name.
 It creates the database, applies tables, grants the limited accounts,
-allocates the pair's memory, spawns the children, publishes the port,
+allocates the core_daemons memory, spawns the children, publishes the port,
 and only then marks the row ready. Failure marks the row failed and
 closes any memory it allocated for that attempt.
 
@@ -143,9 +151,8 @@ The applied tables include `player_profile`, `agent_profile`,
 `family_id`. `agent_log` has `agent_id` and `caste_id` and no
 `family_id`. `player_state` is not created. Profile rows are
 edited by PHP. This process inserts `agent_profile` when it
-creates an agent. An existing game is altered by historian
-`lamp/phase2-belief-map.sql`. The operator runs that file. This
-process does not.
+creates an agent. This process does not alter a table that already
+exists.
 
 
 Catalog state
@@ -157,7 +164,7 @@ clears `opcode` when it finishes the row, on success and on
 failure. A successful delete removes the row, so there is no
 opcode left to clear. The control message is not stored. At
 startup, ready and failed rows for this host, or with no host yet,
-are marked stopped. The published port stays. No pair is running.
+are marked stopped. The published port stays. No core_daemons are running.
 Start runs only from stopped, so a failed row left as failed cannot
 be started. pending stays pending so create can be sent again.
 destroy-requested stays so the next delete can finish the drop.
@@ -167,7 +174,7 @@ states are `pending`, `ready`, `stopped`, `failed`, and
 `destroy-requested`.
 
 `create` runs from `pending`. Success allocates the memory, spawns
-the pair, publishes the port, sets `ready`, and clears `opcode`.
+the core_daemons, publishes the port, sets `ready`, and clears `opcode`.
 Failure sets `failed`, clears `opcode`, and closes any memory
 allocated for that attempt.
 
@@ -178,20 +185,20 @@ Success sets `ready` and clears `opcode`. Failure sets `failed` and
 clears `opcode`. Once a port has been stored, it stays on either
 result.
 
-`stop` runs from `ready`. The master signals both children, reaps
+`stop` runs from `ready`. The master signals the three children, reaps
 them, closes their memfds, sets `stopped`, and clears `opcode`.
 The published port stays. The database stays. The communication process
 deletes every `active_player` row before it exits.
 
 `restart` runs from `ready`. It is the same replacement as SIGHUP
-for that one pair: stop the children, release the memory, reread
+for that game's core_daemons: stop the children, release the memory, reread
 the game config, allocate new memory, and spawn again. The new
 communication process deletes every `active_player` row again
 before it accepts a client. Success leaves the row `ready` and
 clears `opcode`. Failure sets `failed` and clears `opcode`.
 
 `delete` is accepted from `ready`, `stopped`, or `failed`. The
-master sets `destroy-requested`, stops the pair if it is alive,
+master sets `destroy-requested`, stops the core_daemons if they are alive,
 releases the memory, drops the database, and only then removes the
 catalog row. A row already in `destroy-requested` is the retry of
 that drop. No other opcode drops a database. Failure of a delete
@@ -228,10 +235,10 @@ this process is running as, and writes `<agent_name>.key` mode
 0400. The file is three lines:
 
     key=<64 lowercase hex digits of the raw 32 bytes>
-    host=<core.hosts.address of the pair host>
+    host=<core.hosts.address of the core_daemons host>
     port=<published port>
 
-`host` is `core.hosts.address` for `catalog.host_id`, the pair
+`host` is `core.hosts.address` for `catalog.host_id`, the core_daemons
 host. `port` is the game's published port. The
 game keeps that port across stop, failure, and a later start.
 Restart binds it again. The master leaves the key file as written. The hash in the table is SHA-256 of
@@ -288,15 +295,15 @@ row, and that frees the number.
 Shared memory
 -------------
 
-The master allocates the pair's memory after the config is resolved
-and before either child is spawned. There is one anonymous memfd for the control region, and one
-anonymous memfd for the map. The config must name `ruleset_name`
+The master allocates the game's memory after the config is resolved
+and before the children are spawned. There is one anonymous memfd for the control region, and one
+anonymous memfd for the map. It also creates the two message rings. Those descriptors are `docs/architecture/ruleset6.md`. The config must name `ruleset_name`
 and `root_store_location`. An empty value counts as missing. The master
 leaves `agent-control` unread. Communication dials that `host:port` for GM commands.
 The master reads that `root_store_location` line, resolves it under `<game>/sim/`,
 and opens the descriptor. The
 simulation loads the bytes. A file that omits either key does not
-spawn. The master stops that game: it reaps the pair, sets the
+spawn. The master stops that game: it reaps the core_daemons, sets the
 catalog row to `stopped` and clears the opcode. The published
 port stays.
 The logging thread inserts one `operator_audit` row. `actor` is
@@ -307,15 +314,16 @@ stderr and is retried. The game stays stopped.
 
 Every memfd is `O_CLOEXEC` in the master. The master does not map
 the region and does not take its locks. It holds the descriptors
-until both children have been reaped, then closes them. The last
+until the three children have been reaped, then closes them. The last
 close drops the pages. A name in the filesystem is not used.
 
 The control region holds the ready word, one action queue per
 session, one `proto_enter` annex beside each queue, and the process-shared mutexes, condition variables, and
 one rwlock per map slot. Communication writes that annex under the
 session mutex when it queues ENTER. The game listen backlog is the session
-cap. Those locks are bytes in the mapping. Both children include
-the protocol header, so each lock is an offset. Nothing looks them
+cap. Those locks are bytes in the mapping. Simulation and
+communication include the protocol header, so each lock is an
+offset. Message does not map this region. Nothing looks the locks
 up by name, and no lock process sits on the path.
 
 Spawn file actions `dup2` the descriptors onto the fds named in the
@@ -330,12 +338,12 @@ simulation `ftruncate`s it, publishes the size in the control
 region, and only then publishes ready. The communication daemon
 maps the published size after it sees ready.
 
-The simulation is the only initializer. If it exits before ready,
-the master stops the communication daemon, reaps both, closes the
-descriptors, and discards the region. A later attempt gets new
-descriptors.
+The simulation is the only initializer. If any of the core_daemons
+exits, including when simulation exits before ready, the master
+stops the others, reaps all three, closes the descriptors, and
+discards the region. A later attempt gets new descriptors.
 
-This version does not add a map after the pair is up. The map named
+This version does not add a map after the core_daemons are up. The map named
 in the config is already a descriptor at spawn. The children do not
 connect to each other.
 
@@ -376,15 +384,15 @@ a secret of its own reads it from a file the master opened and
 passed, not from a copied environment.
 
 A restart passes the same config path again. SIGHUP re-reads the
-supervisor config and that game file, stops the pair, closes the
-old descriptors, allocates new ones, and spawns the pair again.
+supervisor config and that game file, stops the core_daemons, closes the
+old descriptors, allocates new ones, and spawns the core_daemons again.
 
 
 1. Become the daemon before any child exists
 ---------------------------------------------
 
 Children are born with PR_SET_PDEATHSIG set to SIGTERM. If their
-parent exits, the kernel delivers SIGTERM to both. The process that
+parent exits, the kernel delivers SIGTERM to each child. The process that
 calls posix_spawn must be the process that stays alive. Each child
 installs that in its own main. If getppid is 1 at startup, the
 parent is already gone and the child exits 1 before it starts.
@@ -412,7 +420,7 @@ The daemon has socket threads and a logging thread, so the kernel
 may deliver a signal on any of them. Before those threads are
 created, block SIGHUP, SIGTERM, SIGINT, and SIGCHLD with
 pthread_sigmask. One control thread takes them with sigwait or
-signalfd. That wait records the request. Stopping the pair, a
+signalfd. That wait records the request. Stopping the core_daemons, a
 respawn, and a database call run on the control thread after it has
 left the signal path.
 
@@ -430,27 +438,27 @@ reconnects or accepts the next connection.
 -------------------------------
 
 SIGTERM is a clean shutdown. The control thread stops accepting new
-frames, joins the logging thread, signals both children of every
-pair to stop, waits until they have been reaped, and closes their
+frames, joins the logging thread, signals the three children of every
+game to stop, waits until they have been reaped, and closes their
 memfds. It then sends SIGTERM to each plane host this process
 spawned, waits the same reap budget, and sets those rows'
 `agent_state` to `stopped`. An agent-only master does not sweep
-pair state. SIGINT does the same thing when the program is
+game state. SIGINT does the same thing when the program is
 attached to a terminal. A second SIGTERM during that wait takes the
 kill path the stop already has. If the master crashes, PDEATHSIG
 still delivers SIGTERM to the children, so a crash does not leave
 them behind.
 
-SIGHUP replaces pairs. It does not re-read `pair` or `agent`, and
+SIGHUP replaces games. It does not re-read `core_daemons` or `agent`, and
 it does not signal a plane host. It does not re-exec the master, and it does
-not ask a pair child to re-read the game file in place. The shared
+not ask a child to re-read the game file in place. The shared
 memory was allocated by the parent. The control thread marks the
-pair stopped, signals the children, waits for both pids, closes the
+game stopped, signals the three children, waits for those pids, closes the
 old memfds, rereads the supervisor config and the game file,
-allocates new memfds, and posix_spawns both children again. A
+allocates new memfds, and posix_spawns the three children again. A
 re-exec of the master would keep the same pid, so PDEATHSIG would
 not fire, but every thread would disappear under the children. A
-pair that exits immediately gets a backoff. A bad pair must not
+core_daemons that exit immediately get a backoff. Bad core_daemons must not
 become a tight spawn loop.
 
 SIGCHLD means a child changed state. Signals coalesce: one SIGCHLD
@@ -460,9 +468,9 @@ those pids. One owner calls waitpid. If the shutdown path and the
 signal thread both reap, one of them steals the status and the other
 thinks the child is still alive.
 
-The pair is one lifecycle. An unexpected exit of either child stops
-the other. Both are reaped, the old region is closed, and the pair
-is respawned onto new descriptors with the same backoff. An exit
+The three children are one lifecycle. An unexpected exit of any child stops
+the other two. All three are reaped, the old region is closed, and they
+are respawned onto new descriptors with the same backoff. An exit
 requested by SIGTERM is reaped and not respawned. An exit requested
 by SIGHUP is the replacement above, not a crash.
 
@@ -532,7 +540,7 @@ path compiled in.
         passes it to the plane host. The distro `sbcl` cannot
         load that core.
 
-The pair child receives `PATH`. The plane host receives `PATH`,
+Each core_daemons child receives `PATH`. The plane host receives `PATH`,
 `SBCL_HOME`, `AGENT_LISP_CORE`, and `AGENT_LISP_WORKER`. A launcher
 exports the master's names in one place:
 /etc/conf.d/gamed for OpenRC, the top of the sysvinit script, or
@@ -561,9 +569,10 @@ listener's bind address and peer allowlist.
         The child calls setsid and chdir("/"). Stdin goes to
         /dev/null. When /var/log/gamed is a directory, stdout and
         stderr go to gamed.<host_id>.log in that directory.
-        host_id comes from the topology file. Each game's pair then
-        writes simulation.<host_id>.<game_id>.log and
-        communication.<host_id>.<game_id>.log. game_id is the
+        host_id comes from the topology file. Each game's core_daemons then
+        write simulation.<host_id>.<game_id>.log,
+        communication.<host_id>.<game_id>.log, and
+        message.<host_id>.<game_id>.log. game_id is the
         catalog id. Both streams share the file, so every line
         after detach is in the log. When the directory is missing,
         stdout and stderr go to /dev/null. Init scripts do not
@@ -589,7 +598,7 @@ listener's bind address and peer allowlist.
 
     --config PATH
         Optional file of the same settings. Flags override the file.
-        SIGHUP rereads it, then replaces the pairs. The game config
+        SIGHUP rereads it, then replaces the core_daemons. The game config
         under /home/gamed is a different file.
 
     --user NAME
@@ -616,8 +625,9 @@ listener's bind address and peer allowlist.
 
 Unknown flags print a usage line to stderr and exit 2. A role set
 to `yes` fails before any child is spawned when its binary is
-missing. `pair=yes` still requires the game port range. A missing
-`pair` or `agent` line is `no`. Neither role, or both `no`, exits 2
+missing. `core_daemons=yes` requires the game port range and the message
+binary. A missing `core_daemons` or `agent` line is `no`. The keys `pair`
+and `triple` are refused. Neither role, or both `no`, exits 2
 before the listener opens. A token other than `yes` or `no` exits 2.
 
 
@@ -632,10 +642,11 @@ It writes a short banner to stderr, then the resolved paths, then a
 line when the listener is ready. Each line starts with the local
 time and the program name:
 
-    2026-10-25 12:00:00 gamed: supervise pair=yes agent=yes
+    2026-10-25 12:00:00 gamed: supervise core_daemons=yes agent=yes
     2026-10-25 12:00:00 gamed: foreground
     2026-10-25 12:00:00 gamed: simulation:     /usr/local/bin/simulation
     2026-10-25 12:00:00 gamed: communication:  /usr/local/bin/communication
+    2026-10-25 12:00:00 gamed: message:        /usr/local/bin/message
     2026-10-25 12:00:00 gamed: plane host:     /usr/local/bin/agenthost
     2026-10-25 12:00:00 gamed: agent worker:   /usr/local/bin/agentworker
     2026-10-25 12:00:00 gamed: listen:         /run/gamed.sock
@@ -651,7 +662,7 @@ writes the layout magics it includes: `PROTO_LAYOUT_VERSION`,
 `PROTO_CONTROL_REGION_MAGIC`. A magic is the four characters of
 its value. `--daemon` writes the listener line and those lines
 into the log and skips the foreground banner and the ready line.
-The pair writes its own ruleset line. That list is in the
+Simulation and communication write their own ruleset line. That list is in the
 simulation and communication documents.
 
 Log lines from the master itself go to stderr as well as to the
@@ -694,9 +705,10 @@ the install procedure. The scripts stay in the foreground.
 error_log, --output, and StandardError name
 /var/log/gamed/gamed.log for lines written before the topology
 file is read. When /var/log/gamed exists, the process then opens
-gamed.<host_id>.log, and each game's pair opens
-simulation.<host_id>.<game_id>.log and
-communication.<host_id>.<game_id>.log. game_id is the catalog id.
+gamed.<host_id>.log, and each game's core_daemons open
+simulation.<host_id>.<game_id>.log,
+communication.<host_id>.<game_id>.log, and
+message.<host_id>.<game_id>.log. game_id is the catalog id.
 
 OpenRC uses `config/start-up/openrc-gamed` as /etc/init.d/gamed
 and `config/start-up/openrc-gamed.conf` as /etc/conf.d/gamed.
@@ -704,7 +716,7 @@ supervise-daemon backgrounds the foreground program and records
 the pid. The command does not include --daemon. OpenRC sends
 SIGTERM on stop and can send SIGHUP for reload. A respawn here
 is OpenRC restarting the master after it dies. It is not the
-master restarting a pair. Those are different events. Pair
+master restarting core_daemons. Those are different events. core_daemons
 respawn stays inside the master, on SIGCHLD. A role error
 exits 2. `docs/start-up.txt` is the note on `respawn_max`.
 The sample leaves it at 5. Set it to 1 for one repetition.
@@ -784,11 +796,11 @@ files is `sim`.
 ---------
 
 Startup is the logging connection, then the control listener. A
-pair comes when this host accepts a game: allocate the memfds, then
-posix_spawn both children. Shutdown stops accepting frames, runs
+game comes when this host accepts it: allocate the memfds, then
+posix_spawn simulation, communication, and message. Shutdown stops accepting frames, runs
 SIGTERM through the stop path, closes the memfds, then closes the
 logging connection. SIGHUP keeps the listener and the logging
-connection up and replaces the pair on new descriptors. SIGCHLD is
+connection up and replaces the core_daemons on new descriptors. SIGCHLD is
 the unplanned version of that replacement.
 
 A pid file, locked with flock, matters when the process detached
@@ -805,20 +817,20 @@ terminals cannot both detach.
 ---------------------------------
 
 The master does not simulate and does not speak the view protocol.
-It does not map the shared region and does not take the pair's
+It does not map the shared region and does not take the core_daemons
 locks. It does not re-exec on SIGHUP, and it does not fork itself
 to make a child.
 
 When `agent=yes` it spawns `agenthost` and reaps it. That
-child is not a pair and does not receive the pair memfds. This
+child is not one of the core_daemons and does not receive the core_daemons memfds. This
 process creates the agent row and writes the key file on the
-agent host. `host=` is `core.hosts.address` for the catalog pair
+agent host. `host=` is `core.hosts.address` for the catalog core_daemons
 host. `port=` is the published port. The worker inside that host
 is a client of the communication daemon, not of this listen socket.
 
 There is no map daemon and no lock daemon. The master allocates the
 memfds. The locks live in the control region. map and lock, as
-code, are the layout and the operations both children include.
+code, are the layout and the operations simulation and communication include.
 
 The service scripts in `config/start-up/` are the shape of the
 launcher. They are not part of the binary.
