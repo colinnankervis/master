@@ -32,12 +32,15 @@ gamed.conf
     control_port is the control
     listener. game_port_base and game_port_count are the game
     ports, 9000 and 100 in the sample, which is 9000 through
-    9099. pair and agent are yes or no. A missing line is no.
-    The master reads them once, at startup. pair=yes requires
-    the game port range. pair=no may omit it. Neither line,
-    or both no, exits 2. A token other than yes or no exits 2.
-    A key the master does not know is ignored, and one stderr
-    line names it. A missing
+    9099. core_daemons and agent are yes or no. A missing line is no.
+    The master reads them once, at startup. core_daemons=yes starts
+    simulation, communication, and message, and it requires the
+    game port range and the message binary. core_daemons=no starts
+    none of those and may omit the port range. agent=yes
+    may be the only role. The keys pair and triple are refused. Neither
+    role, or both no, exits 2. A token other than yes or no
+    exits 2. A key the master does not know is ignored, and
+    one stderr line names it. A missing
     required value is a fatal topology file.
 
 gamed.cnf
@@ -106,7 +109,7 @@ present, including a file left from an earlier row. stderr is
 `catalog <id> agent name taken` or `catalog <id> family name taken`.
 The opcode is cleared and no row is inserted. The file is three lines. key=
 is 64 lowercase hex digits of the raw 32-byte key. host=
-is core.hosts.address for the catalog pair host. port= is the game's
+is core.hosts.address for the catalog core_daemons host. port= is the game's
 published port. The game keeps that port
 across stop, failure, and a later start. The master
 writes the file while that port is set. A later

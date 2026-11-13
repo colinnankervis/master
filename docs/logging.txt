@@ -1,7 +1,7 @@
 Daemon stderr
 =============
 
-The master, simulation, and communication processes write
+The master and the core_daemons write
 troubleshooting lines to stderr. The sample account in this
 repository is sim. On a host where another account runs the
 master, that account takes sim's place in the install command
@@ -24,9 +24,10 @@ game_id is the catalog id. The files are:
     /var/log/gamed/gamed.<host_id>.log
     /var/log/gamed/simulation.<host_id>.<game_id>.log
     /var/log/gamed/communication.<host_id>.<game_id>.log
+    /var/log/gamed/message.<host_id>.<game_id>.log
 
 Stdout and stderr of that process share its file, so the log is
-the whole stream. A terminal keeps the master and both children
+the whole stream. A terminal keeps the master and the core_daemons
 on that terminal. --daemon, and a master whose stderr is already
 a file, use these paths when the directory exists. A pipe stays
 a pipe. The lines are not inserted into MariaDB.
@@ -55,7 +56,7 @@ missing or empty.
 copytruncate copies the file and empties it in place. The master
 keeps writing to the same open file. A rename would need the
 process to reopen the path, and SIGHUP on the master already
-means reload the game pairs.
+means reload the core_daemons.
 
 su sim sim rotates as sim. The directory is owned by that
 account, and logrotate is told to use the account that controls
