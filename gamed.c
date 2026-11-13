@@ -2479,13 +2479,14 @@ static int apply_game_schema(const char *database)
 
 		"CREATE TABLE IF NOT EXISTS `%s`.player_profile ("
 		" user_id BIGINT UNSIGNED NOT NULL,"
-		" spawn_location VARCHAR(64) NULL DEFAULT NULL,"
 		" display_name VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL DEFAULT NULL,"
+		" belief_map TINYINT(1) NOT NULL DEFAULT 0,"
 		" created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,"
 		" updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
 		" PRIMARY KEY (user_id),"
 		" CONSTRAINT player_profile_name_shape CHECK ("
 		" display_name IS NULL OR display_name REGEXP '^[A-Za-z][A-Za-z0-9_]{0,31}$'),"
+		" CONSTRAINT player_profile_belief_map CHECK (belief_map IN (0, 1)),"
 		" CONSTRAINT player_profile_user FOREIGN KEY (user_id) REFERENCES core.users (id)"
 		") ENGINE=InnoDB",
 
@@ -2606,13 +2607,14 @@ static int apply_game_schema(const char *database)
 
 		"CREATE TABLE IF NOT EXISTS `%s`.agent_profile ("
 		" agent_id BIGINT UNSIGNED NOT NULL,"
-		" spawn_location VARCHAR(64) NULL DEFAULT NULL,"
 		" agent_name VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,"
+		" belief_map TINYINT(1) NOT NULL DEFAULT 0,"
 		" created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,"
 		" updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
 		" PRIMARY KEY (agent_id),"
 		" CONSTRAINT agent_profile_name_shape CHECK ("
 		" agent_name REGEXP '^[A-Za-z][A-Za-z0-9_]{0,31}$'),"
+		" CONSTRAINT agent_profile_belief_map CHECK (belief_map IN (0, 1)),"
 		" CONSTRAINT agent_profile_agent FOREIGN KEY (agent_id) REFERENCES `%s`.agent (id)"
 		" ON DELETE CASCADE"
 		") ENGINE=InnoDB",
@@ -2671,6 +2673,23 @@ static int apply_game_schema(const char *database)
 		"'trace_mode', 'trace_target',"
 		"'command_rejected', 'command_accepted', 'position_settled',"
 		"'inventory_change', 'vitals_change', 'affordance_rebuilt'))"
+		") ENGINE=InnoDB",
+
+		"CREATE TABLE IF NOT EXISTS `%s`.team ("
+		" id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,"
+		" name VARCHAR(64) NOT NULL,"
+		" created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+		" PRIMARY KEY (id)"
+		") ENGINE=InnoDB",
+
+		"CREATE TABLE IF NOT EXISTS `%s`.team_member ("
+		" team_id BIGINT UNSIGNED NOT NULL,"
+		" login_type TINYINT NOT NULL,"
+		" login_id BIGINT UNSIGNED NOT NULL,"
+		" PRIMARY KEY (team_id, login_type, login_id),"
+		" CONSTRAINT team_member_type CHECK (login_type IN (1, 2)),"
+		" CONSTRAINT team_member_team FOREIGN KEY (team_id) REFERENCES `%s`.team (id)"
+		" ON DELETE CASCADE"
 		") ENGINE=InnoDB"
 	};
 	char sql[4096];

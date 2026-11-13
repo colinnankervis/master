@@ -138,13 +138,14 @@ database name, after the tables exist and before the row is marked
 ready. This process does not issue `GRANT`. A failed call leaves
 the database in place and marks the row failed. Delete is the drop.
 The applied tables include `player_profile`, `agent_profile`,
-`caste`, and `worker_slot`. There is no `family` table and no
+`team`, `team_member`, `caste`, and `worker_slot`. There is no `family` table and no
 `family_actor`. `communication_log` has `agent_id` and no
 `family_id`. `agent_log` has `agent_id` and `caste_id` and no
 `family_id`. `player_state` is not created. Profile rows are
 edited by PHP. This process inserts `agent_profile` when it
-creates an agent. There is no migration script. The operator
-cleans the live database.
+creates an agent. An existing game is altered by historian
+`lamp/phase2-belief-map.sql`. The operator runs that file. This
+process does not.
 
 
 Catalog state
@@ -238,7 +239,7 @@ the raw bytes, not of the hex text. The write uses a temporary
 `.<agent_name>.key.tmp`, fsync, then `rename`. After
 the agent row is inserted, and before `rename`, it inserts
 `agent_profile` with that `agent_id` and the same `agent_name`.
-`spawn_location` stays null. If that insert fails, the agent row
+`belief_map` stays 0. If that insert fails, the agent row
 is deleted and the temporary file is removed. If the agent insert
 fails, the temporary file is removed and the opcode is cleared.
 Errno 1062, a duplicate `agent_name`, is the same log line. Other insert and
