@@ -2880,6 +2880,18 @@ static int apply_game_schema(const char *database)
 		" KEY message_log_team (team_id),"
 		" CONSTRAINT message_log_kind CHECK (event_kind IN "
 		"('start', 'stop', 'reload', 'forward', 'drop'))"
+		") ENGINE=InnoDB",
+
+		"CREATE TABLE IF NOT EXISTS `%s`.admin_log ("
+		" id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,"
+		" process_name VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,"
+		" region_name VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,"
+		" current_occ INT UNSIGNED NOT NULL,"
+		" max_occ INT UNSIGNED NOT NULL,"
+		" threshold_pct TINYINT UNSIGNED NOT NULL,"
+		" logged_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),"
+		" PRIMARY KEY (id),"
+		" KEY admin_log_region (process_name, region_name, logged_at)"
 		") ENGINE=InnoDB"
 	};
 	char sql[4096];
