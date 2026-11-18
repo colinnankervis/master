@@ -2827,12 +2827,14 @@ static int apply_game_schema(const char *database)
 		" ordinal INT UNSIGNED NOT NULL,"
 		" display_name VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin"
 		" GENERATED ALWAYS AS (CONCAT(caste_type, '-', ordinal)) STORED,"
+		" think_hz TINYINT UNSIGNED NOT NULL,"
 		" created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,"
 		" updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
 		" PRIMARY KEY (id),"
 		" UNIQUE KEY caste_ordinal (agent_id, caste_type, ordinal),"
 		" CONSTRAINT caste_type_shape CHECK ("
 		" caste_type REGEXP '^[A-Za-z][A-Za-z0-9_-]{0,31}$'),"
+		" CONSTRAINT caste_think_hz CHECK (think_hz BETWEEN 1 AND 100),"
 		" CONSTRAINT caste_agent FOREIGN KEY (agent_id) REFERENCES `%s`.agent (id)"
 		" ON DELETE CASCADE"
 		") ENGINE=InnoDB",
@@ -2842,10 +2844,12 @@ static int apply_game_schema(const char *database)
 		" slot TINYINT UNSIGNED NOT NULL,"
 		" caste_id BIGINT UNSIGNED NULL,"
 		" script VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL,"
+		" think_hz TINYINT UNSIGNED NOT NULL,"
 		" created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,"
 		" updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
 		" PRIMARY KEY (worker_name, slot),"
-		" CONSTRAINT worker_slot_slot CHECK (slot <= 7)"
+		" CONSTRAINT worker_slot_slot CHECK (slot <= 7),"
+		" CONSTRAINT worker_slot_think_hz CHECK (think_hz BETWEEN 1 AND 100)"
 		") ENGINE=InnoDB",
 
 		"CREATE TABLE IF NOT EXISTS `%s`.simulation_trace ("
