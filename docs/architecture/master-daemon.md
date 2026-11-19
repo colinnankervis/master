@@ -81,7 +81,14 @@ Opcodes are `create`, `start`, `stop`, `restart`, `delete`,
 `restart-agent`, and `reload-teams`. `create-family` and
 `delete-family` are gone. Wire values 8 and 9 stay unused.
 Start-agent, stop-agent, and restart-agent stay 10, 11, and 12.
-`reload-teams` is 13. `create-agent` and `delete-agent` may be
+`reload-teams` is 13. `read-config` is 14. It is not a catalog
+opcode string. The accept thread reads
+`<game_root>/<config_name>/<config_name>.conf` for the catalog id
+when `host_id` is this process, and replies on the same socket.
+The reply type is 0 with the file bytes, at most 65536, 1 when
+the file is unavailable, or 2 when the actor is not an application
+admin. Name lengths on the request are 0. It does not enqueue, does
+not set `opcode`, and does not signal a child. `create-agent` and `delete-agent` may be
 sent by a game master of that catalog id. `reload-teams` may
 also be sent by that admin or that game master. It is a catalog
 opcode, not an agent opcode. It signals the message child and
@@ -106,7 +113,9 @@ That is the only drop.
 The web inserts or updates the catalog opcode, sends one control
 message, and closes the socket. It polls the row until `opcode`
 is NULL. It does not advance the row and it does not hold the
-connection open while it waits. The listener is how that command
+connection open while it waits. `read-config` is the exception:
+the socket stays open for one reply, and the catalog opcode is not
+written. The listener is how that command
 reaches this process.
 
 A refused control connection is one line on stderr. It names the

@@ -12,7 +12,9 @@
  * destroy-requested, stops the three children, drops that database,
  * and calls core.remove_game_row. Create-agent and delete-agent do
  * not change catalog state. They are agent_opcode values. Wire
- * values 8 and 9 are refused. The master that supervises agents
+ * values 8 and 9 are refused. read-config is 14. The accept
+ * thread reads one game config and replies. It does not enqueue
+ * and does not set opcode. The master that supervises agents
  * writes the key file on this host, under agent/<name>.key. The
  * file is three lines: the raw key, the game host's registered
  * address, and the published port. Create writes it only while a
@@ -4570,6 +4572,27 @@ static int enqueue(const struct request *req)
 	return 0;
 }
 
+/* 0 the buffer was written. -1 a write error. */
+static int write_full(int fd, const void *buf, size_t n)
+{
+	const uint8_t *p = buf;
+
+	while (n > 0) {
+		ssize_t put = write(fd, p, n);
+
+		if (put < 0) {
+			if (errno == EINTR)
+				continue;
+			return -1;
+		}
+		if (put == 0)
+			return -1;
+		p += (size_t)put;
+		n -= (size_t)put;
+	}
+	return 0;
+}
+
 /* 0 the buffer is full. 1 the peer closed. -1 a read error. */
 static int read_full(int fd, void *buf, size_t n)
 {
@@ -4621,7 +4644,7 @@ static const char *read_fail(int rd)
 	return "short read";
 }
 
-/* 8 and 9 stay refused. reload-teams is 13. */
+/* 8 and 9 stay refused. reload-teams is 13. read-config is 14. */
 static int control_type_ok(uint16_t type)
 {
 	if (type >= PROTO_CONTROL_CREATE && type <= PROTO_CONTROL_DELETE)
@@ -4630,7 +4653,7 @@ static int control_type_ok(uint16_t type)
 		return 1;
 	if (type >= PROTO_CONTROL_START_AGENT && type <= PROTO_CONTROL_RESTART_AGENT)
 		return 1;
-	if (type == PROTO_CONTROL_RELOAD_TEAMS)
+	if (type == PROTO_CONTROL_RELOAD_TEAMS || type == PROTO_CONTROL_READ_CONFIG)
 		return 1;
 	return 0;
 }
@@ -4639,6 +4662,237 @@ static void refuse_control(int fd, const char *peer, const char *why)
 {
 	note("refused %s: %s\n", peer, why);
 	close(fd);
+}
+
+/* 0 the reply was written. -1 the peer stopped reading. */
+static int reply_conf(int fd, uint16_t status, const void *body, uint32_t n)
+{
+	struct proto_frame frame;
+	struct timeval tv;
+
+	tv.tv_sec = 5;
+	tv.tv_usec = 0;
+	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+	memset(&frame, 0, sizeof frame);
+	frame.magic = PROTO_CONTROL_MAGIC;
+	frame.version = PROTO_LAYOUT_VERSION;
+	frame.type = status;
+	frame.nbytes = n;
+	if (write_full(fd, &frame, sizeof frame) != 0)
+		return -1;
+	if (n == 0)
+		return 0;
+	return write_full(fd, body, n);
+}
+
+/* 1 admin, 0 not an admin, -1 the lookup failed. The caller's connection. */
+static int admin_on(MYSQL *db, uint64_t user_id)
+{
+	static const char sql[] =
+		"SELECT core.user_is_application_admin(?)";
+	MYSQL_STMT *st;
+	MYSQL_BIND param;
+	MYSQL_BIND out;
+	uint64_t id = user_id;
+	unsigned char flag = 0;
+	my_bool is_null = 0;
+	int fetch;
+
+	st = mysql_stmt_init(db);
+	if (st == NULL)
+		return -1;
+	if (mysql_stmt_prepare(st, sql, sizeof sql - 1) != 0) {
+		note("config read: %s\n", mysql_stmt_error(st));
+		mysql_stmt_close(st);
+		return -1;
+	}
+	bind_u64(&param, &id);
+	memset(&out, 0, sizeof out);
+	out.buffer_type = MYSQL_TYPE_TINY;
+	out.buffer = &flag;
+	out.is_unsigned = 1;
+	out.is_null = &is_null;
+	if (mysql_stmt_bind_param(st, &param) != 0 ||
+	    mysql_stmt_bind_result(st, &out) != 0 ||
+	    mysql_stmt_execute(st) != 0) {
+		note("config read: %s\n", mysql_stmt_error(st));
+		mysql_stmt_close(st);
+		return -1;
+	}
+	fetch = mysql_stmt_fetch(st);
+	mysql_stmt_close(st);
+	if (fetch != 0 || is_null)
+		return -1;
+	return flag ? 1 : 0;
+}
+
+/* 0 filled the names. 1 no such row. -1 the lookup failed.
+ * host_null is 1 when host_id is NULL. */
+static int conf_names(MYSQL *db, uint64_t id, char *config, size_t config_n,
+		      char *host, size_t host_n, int *host_null)
+{
+	static const char sql[] =
+		"SELECT config_name, host_id FROM core.catalog WHERE id = ?";
+	MYSQL_STMT *st;
+	MYSQL_BIND param;
+	MYSQL_BIND out[2];
+	unsigned long lens[2];
+	my_bool nulls[2];
+	my_bool errs[2];
+	uint64_t id_param = id;
+	int fetch;
+
+	config[0] = '\0';
+	host[0] = '\0';
+	*host_null = 1;
+	memset(lens, 0, sizeof lens);
+	memset(nulls, 0, sizeof nulls);
+	memset(errs, 0, sizeof errs);
+	st = mysql_stmt_init(db);
+	if (st == NULL)
+		return -1;
+	if (mysql_stmt_prepare(st, sql, sizeof sql - 1) != 0) {
+		note("config read: %s\n", mysql_stmt_error(st));
+		mysql_stmt_close(st);
+		return -1;
+	}
+	bind_u64(&param, &id_param);
+	memset(out, 0, sizeof out);
+	out[0].buffer_type = MYSQL_TYPE_STRING;
+	out[0].buffer = config;
+	out[0].buffer_length = (unsigned long)config_n;
+	out[0].length = &lens[0];
+	out[0].is_null = &nulls[0];
+	out[0].error = &errs[0];
+	out[1].buffer_type = MYSQL_TYPE_STRING;
+	out[1].buffer = host;
+	out[1].buffer_length = (unsigned long)host_n;
+	out[1].length = &lens[1];
+	out[1].is_null = &nulls[1];
+	out[1].error = &errs[1];
+	if (mysql_stmt_bind_param(st, &param) != 0 ||
+	    mysql_stmt_bind_result(st, out) != 0 ||
+	    mysql_stmt_execute(st) != 0) {
+		note("config read: %s\n", mysql_stmt_error(st));
+		mysql_stmt_close(st);
+		return -1;
+	}
+	fetch = mysql_stmt_fetch(st);
+	mysql_stmt_close(st);
+	if (fetch == MYSQL_NO_DATA)
+		return 1;
+	if (fetch != 0 || nulls[0] || errs[0] || errs[1]) {
+		note("config read: catalog lookup\n");
+		return -1;
+	}
+	finish_text(config, lens[0], config_n);
+	*host_null = nulls[1] ? 1 : 0;
+	if (*host_null == 0)
+		finish_text(host, lens[1], host_n);
+	return 0;
+}
+
+/* 0 filled *buf with *out_n bytes, including an empty file.
+ * -1 missing, unreadable, or larger than the cap. */
+static int read_game_file(const char *config_name, uint8_t **buf, uint32_t *out_n)
+{
+	char path[512];
+	uint8_t *block;
+	size_t got = 0;
+	int n;
+	int fd;
+
+	*buf = NULL;
+	*out_n = 0;
+	if (!ident_ok(config_name) || topo.game_root[0] != '/')
+		return -1;
+	n = snprintf(path, sizeof path, "%s/%s/%s.conf",
+		topo.game_root, config_name, config_name);
+	if (n < 0 || (size_t)n >= sizeof path)
+		return -1;
+	fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return -1;
+	block = malloc(PROTO_CONTROL_CONF_MAX);
+	if (block == NULL) {
+		close(fd);
+		return -1;
+	}
+	while (got < PROTO_CONTROL_CONF_MAX) {
+		ssize_t piece = read(fd, block + got, PROTO_CONTROL_CONF_MAX - got);
+
+		if (piece < 0) {
+			if (errno == EINTR)
+				continue;
+			free(block);
+			close(fd);
+			return -1;
+		}
+		if (piece == 0)
+			break;
+		got += (size_t)piece;
+	}
+	if (got == PROTO_CONTROL_CONF_MAX) {
+		uint8_t extra;
+		ssize_t piece = read(fd, &extra, 1);
+
+		while (piece < 0 && errno == EINTR)
+			piece = read(fd, &extra, 1);
+		if (piece != 0) {
+			free(block);
+			close(fd);
+			return -1;
+		}
+	}
+	close(fd);
+	*buf = block;
+	*out_n = (uint32_t)got;
+	return 0;
+}
+
+/* Replies on fd. Does not close it, enqueue the request, or set opcode. */
+static void serve_config_read(int fd, uint64_t catalog_id, uint64_t actor)
+{
+	MYSQL *db;
+	char config[33];
+	char host[33];
+	uint8_t *buf = NULL;
+	uint32_t n = 0;
+	int host_null = 1;
+	int admin;
+	int names;
+
+	if (actor == 0) {
+		reply_conf(fd, (uint16_t)PROTO_CONTROL_CONF_REFUSED, NULL, 0);
+		return;
+	}
+	db = connect_db();
+	if (db == NULL) {
+		reply_conf(fd, (uint16_t)PROTO_CONTROL_CONF_UNAVAILABLE, NULL, 0);
+		return;
+	}
+	admin = admin_on(db, actor);
+	if (admin < 0) {
+		mysql_close(db);
+		reply_conf(fd, (uint16_t)PROTO_CONTROL_CONF_UNAVAILABLE, NULL, 0);
+		return;
+	}
+	if (admin == 0) {
+		mysql_close(db);
+		reply_conf(fd, (uint16_t)PROTO_CONTROL_CONF_REFUSED, NULL, 0);
+		return;
+	}
+	names = conf_names(db, catalog_id, config, sizeof config,
+		host, sizeof host, &host_null);
+	mysql_close(db);
+	if (names != 0 || host_null || strcmp(host, topo.host_id) != 0 ||
+	    read_game_file(config, &buf, &n) != 0) {
+		free(buf);
+		reply_conf(fd, (uint16_t)PROTO_CONTROL_CONF_UNAVAILABLE, NULL, 0);
+		return;
+	}
+	reply_conf(fd, (uint16_t)PROTO_CONTROL_CONF_OK, buf, n);
+	free(buf);
 }
 
 static void *accept_main(void *unused)
@@ -4717,6 +4971,16 @@ static void *accept_main(void *unused)
 		}
 		if (why != NULL) {
 			refuse_control(fd, peer, why);
+			continue;
+		}
+		if (frame.type == (uint16_t)PROTO_CONTROL_READ_CONFIG) {
+			if (body.game_name_len != 0 || body.database_name_len != 0 ||
+			    body.config_name_len != 0 || body.host_id_len != 0)
+				refuse_control(fd, peer, "name length");
+			else {
+				serve_config_read(fd, body.catalog_id, body.actor_user_id);
+				close(fd);
+			}
 			continue;
 		}
 		close(fd);
