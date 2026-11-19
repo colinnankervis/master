@@ -121,9 +121,10 @@ config/game-root/game.conf. The account that runs the master
 must be able to read the conf. A # line is a comment.
 
 ruleset_name
-    Required. ruleset5 is the ruleset this tree runs. The master
+    Required. ruleset6 is the ruleset this tree runs. The master
     refuses to spawn when the key is missing or empty, and the
-    simulation exits when the name is unknown or repeated.
+    simulation exits when the name is unknown or repeated. A later
+    ruleset is another export beside `sim_ruleset6_export`.
 
 root_store_location
     Required by the master. A path relative to the sim directory
@@ -146,7 +147,7 @@ simulation_trace
 flush
     Optional. The master accepts the key and does not use the
     value. A missing key, or off, writes nothing. on writes one
-    STR5 file of the cells and the entities. Any other value,
+    STR6 file of the cells and the entities. Any other value,
     including objects, or a repeated key, makes the simulation
     exit.
 
