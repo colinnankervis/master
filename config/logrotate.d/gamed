@@ -1,6 +1,6 @@
 # Installed as /etc/logrotate.d/gamed.
 # /etc/cron.daily/logrotate reads it. sim is the sample account
-# that owns /var/log/gamed. Use the account that runs gamed.
+# that owns /var/log/gamed. Use the account that runs masterd.
 
 /var/log/gamed/*.log {
     weekly

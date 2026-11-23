@@ -5,14 +5,14 @@
 # Required-Stop:     $remote_fs $network
 # Default-Start:     2 3 4 5
 # Default-Stop:      0 1 6
-# Short-Description: gamed
+# Short-Description: masterd
 ### END INIT INFO
 
 # Install as /etc/init.d/gamed.
 # Sample account is sim. Starts the foreground program.
 # Do not pass --daemon. --background already forks once.
 
-DAEMON=/usr/local/bin/gamed
+DAEMON=/usr/local/bin/masterd
 PIDFILE=/run/gamed.pid
 DAEMON_USER=sim
 
@@ -30,16 +30,16 @@ export SIMULATION COMMUNICATION PATH AGENT_HOST AGENT_WORKER AGENT_CORE AGENT_CN
 
 case "$1" in
   start)
-    log_daemon_msg "Starting gamed"
+    log_daemon_msg "Starting masterd"
     start-stop-daemon --start --quiet --background \
         --make-pidfile --pidfile "$PIDFILE" \
         --chuid "$DAEMON_USER" \
-        --output /var/log/gamed/gamed.log \
+        --output /var/log/gamed/masterd.log \
         --exec "$DAEMON"
     log_end_msg "$?"
     ;;
   stop)
-    log_daemon_msg "Stopping gamed"
+    log_daemon_msg "Stopping masterd"
     start-stop-daemon --stop --quiet --pidfile "$PIDFILE" \
         --retry TERM/15/KILL/5
     rm -f "$PIDFILE"
@@ -53,7 +53,7 @@ case "$1" in
     "$0" start
     ;;
   status)
-    status_of_proc -p "$PIDFILE" "$DAEMON" gamed
+    status_of_proc -p "$PIDFILE" "$DAEMON" masterd
     ;;
   *)
     echo "Usage: $0 {start|stop|restart|reload|status}" >&2

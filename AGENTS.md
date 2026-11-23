@@ -1,11 +1,11 @@
 ## Project instructions
 
-- `gamed`, the supervisor. One process on a game host. No public game port. `gamed.c` is the program. `build/gamed` is the binary. It does not link a ruleset.
+- `masterd`, the supervisor. One process on a game host. No public game port. `masterd.c` is the program. `build/masterd` is the binary. It does not link a ruleset.
 - When `core_daemons=yes` it spawns simulation, communication, and message for a game. Those children always run together. `core_daemons=no` starts none of them. When `agent=yes` it spawns `agenthost`. That child may be the only one on this host and does not receive their memfds. The keys `pair` and `triple` are refused. This process does not spawn a map daemon, a lock daemon, or the simulation's threads.
 - It creates the control memfd and the map memfd and does not map them. The game listener is passed to communication. The map path is passed to simulation. Protocol layouts stay in the protocol repository.
 - `config/etc-gamed/` holds the samples for `gamed.conf`, `gamed.cnf`, and `control.key`. `config/game-root/game.conf` is the per-game sample. `config/start-up/` holds the OpenRC, sysvinit, and systemd samples. `config/logrotate.d/` is the rotate sample. Passwords and the control key in the samples are placeholders.
 - `docs/architecture/master-daemon.md` binds the daemon. `docs/etc-gamed.txt` is the host directory. `docs/logging.txt` is the stderr directory and the rotate rule. `docs/start-up.txt` is how a launcher starts `gamed`.
-- Create applies the game tables from `gamed.c`, then calls `core.grant_game_accounts`. The procedure and the grants belong to historian. This repository does not restate them. The agent key file is `agent/<name>.key`, three lines, written only while a port is published.
+- Create applies the game tables from `masterd.c`, then calls `core.grant_game_accounts`. The procedure and the grants belong to historian. This repository does not restate them. The agent key file is `agent/<name>.key`, three lines, written only while a port is published.
 - `docs/architecture/ruleset6.md` is that role. `core.hosts.core_daemons_supervise` is 1 when `core_daemons=yes`.
 
 ## Branch rules

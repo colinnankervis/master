@@ -12,7 +12,7 @@ Before the service
 
 When core_daemons=yes, these binaries are installed:
 
-    /usr/local/bin/gamed
+    /usr/local/bin/masterd
     /usr/local/bin/simulation
     /usr/local/bin/communication
     /usr/local/bin/message
@@ -36,9 +36,9 @@ start-stop-daemon --background, and systemd Type=simple already
 hold the pid. Passing --daemon there forks a second time.
 
 Each sample points its early stderr at
-/var/log/gamed/gamed.log. That file holds lines from before
+/var/log/gamed/masterd.log. That file holds lines from before
 the topology file is read. After that read, the process opens
-/var/log/gamed/gamed.<host_id>.log. Each game's core_daemons open
+/var/log/gamed/masterd.<host_id>.log. Each game's core_daemons open
 simulation.<host_id>.<game_id>.log,
 communication.<host_id>.<game_id>.log, and
 message.<host_id>.<game_id>.log. host_id comes from
@@ -49,16 +49,16 @@ A terminal
 
 From a shell, as sim:
 
-    /usr/local/bin/gamed
+    /usr/local/bin/masterd
 
 stderr stays on the terminal. Ctrl-C is SIGINT. SIGINT and
 SIGTERM run the same shutdown. The shell waits until it
 finishes.
 
-    /usr/local/bin/gamed --daemon
+    /usr/local/bin/masterd --daemon
 
 The parent prints the pid and exits. Later lines go to
-gamed.<host_id>.log when /var/log/gamed exists. Stop that
+masterd.<host_id>.log when /var/log/gamed exists. Stop that
 process with kill -TERM and the pid. After detach, SIGINT
 does not reach it. SIGTERM and SIGHUP still do.
 

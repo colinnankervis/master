@@ -69,8 +69,7 @@
 _Static_assert(sizeof(struct proto_frame) == 16, "proto_frame");
 _Static_assert(sizeof(struct proto_control) == 184, "proto_control");
 
-#define TOPOLOGY_PATH "/etc/gamed/gamed.conf"
-#define KEY_PATH "/etc/gamed/control.key"
+/* Filled by resolve_cluster. The default name is gamed. */
 #define PAIR_MAX 128
 #define TAKEN_MAX 256
 #define QUEUE_MAX 32
@@ -82,8 +81,7 @@ _Static_assert(sizeof(struct proto_control) == 184, "proto_control");
 #define MSG_TO_COMM_FD 7
 #define COMM_TO_MSG_FD 8
 #define PLANE_MAX 64
-#define AGENT_CONF_DEFAULT "/etc/gamed/agent.conf"
-#define AGENT_CNF_DEFAULT "/etc/gamed/agent.cnf"
+/* Filled by resolve_cluster from /etc/<cluster>/. */
 
 enum {
 	ROLE_MISSING = 0,
@@ -206,6 +204,16 @@ static char agent_conf_path[PATH_MAX];
 static char sbcl_home[PATH_MAX];
 static char listen_override[80];
 static char config_path[PATH_MAX];
+static char cluster_name[64];
+static int cluster_from_flag;
+static char topology_path[PATH_MAX];
+static char key_path[PATH_MAX];
+static char log_dir[PATH_MAX];
+static char default_agent_cnf[PATH_MAX];
+static char default_agent_conf[PATH_MAX];
+static char sim_cnf_path[PATH_MAX];
+static char comm_cnf_path[PATH_MAX];
+static char msg_cnf_path[PATH_MAX];
 static char child_path_env[1024];
 static char *child_env[2];
 static char plane_env_path[1024];
@@ -267,7 +275,7 @@ static void emit_line(FILE *fp, const char *fmt, va_list ap)
 	    strftime(stamp, sizeof stamp, "%Y-%m-%d %H:%M:%S", &tm) == 0)
 		snprintf(stamp, sizeof stamp, "0000-00-00 00:00:00");
 	flockfile(fp);
-	fprintf(fp, "%s gamed: ", stamp);
+	fprintf(fp, "%s masterd: ", stamp);
 	vfprintf(fp, fmt, ap);
 	funlockfile(fp);
 }
@@ -551,7 +559,7 @@ static int load_topology(struct topology *out, int apply_roles)
 		ignored_count = 0;
 	}
 	parsing_roles = apply_roles;
-	if (parse_kv_file(TOPOLOGY_PATH, take_topology, &next) != 0) {
+	if (parse_kv_file(topology_path, take_topology, &next) != 0) {
 		parsing_roles = 0;
 		return -1;
 	}
@@ -626,7 +634,7 @@ static int load_key(void)
 
 	memset(next, 0, sizeof next);
 	memset(zero, 0, sizeof zero);
-	if (parse_kv_file(KEY_PATH, take_key, next) != 0)
+	if (parse_kv_file(key_path, take_key, next) != 0)
 		return -1;
 	if (memcmp(next, zero, sizeof next) == 0) {
 		note("control key is missing\n");
@@ -737,9 +745,9 @@ static int binaries_ready(void)
 			"agentworker", 1);
 		resolve_one(agent_core_path, sizeof agent_core_path, "AGENT_CORE", "agent.core", 0);
 		resolve_file(agent_cnf_path, sizeof agent_cnf_path, opt_agent_cnf,
-			"AGENT_CNF", AGENT_CNF_DEFAULT);
+			"AGENT_CNF", default_agent_cnf);
 		resolve_file(agent_conf_path, sizeof agent_conf_path, opt_agent_conf,
-			"AGENT_CONFIG", AGENT_CONF_DEFAULT);
+			"AGENT_CONFIG", default_agent_conf);
 		if (access(plane_path, X_OK) != 0 || access(agent_worker_path, X_OK) != 0 ||
 		    access(agent_core_path, R_OK) != 0) {
 			note("agenthost, worker, or core is missing\n");
@@ -788,14 +796,92 @@ static void init_plane_env(void)
 	plane_env[4] = NULL;
 }
 
+static int cluster_ok(const char *text)
+{
+	size_t i;
+
+	if (text == NULL || text[0] == '\0' || strlen(text) >= sizeof cluster_name)
+		return 0;
+	for (i = 0; text[i] != '\0'; i++) {
+		unsigned char c = (unsigned char)text[i];
+
+		if (!isalnum(c) && c != '_' && c != '-')
+			return 0;
+	}
+	return 1;
+}
+
+static int copy_cluster(const char *text)
+{
+	if (!cluster_ok(text))
+		return -1;
+	copy_str(cluster_name, sizeof cluster_name, text);
+	return 0;
+}
+
+static int build_cluster_paths(void)
+{
+	int n;
+
+	n = snprintf(topology_path, sizeof topology_path, "/etc/%s/%s.conf",
+		cluster_name, cluster_name);
+	if (n < 0 || (size_t)n >= sizeof topology_path)
+		return -1;
+	n = snprintf(key_path, sizeof key_path, "/etc/%s/control.key", cluster_name);
+	if (n < 0 || (size_t)n >= sizeof key_path)
+		return -1;
+	n = snprintf(log_dir, sizeof log_dir, "/var/log/%s", cluster_name);
+	if (n < 0 || (size_t)n >= sizeof log_dir)
+		return -1;
+	n = snprintf(default_agent_cnf, sizeof default_agent_cnf,
+		"/etc/%s/agent.cnf", cluster_name);
+	if (n < 0 || (size_t)n >= sizeof default_agent_cnf)
+		return -1;
+	n = snprintf(default_agent_conf, sizeof default_agent_conf,
+		"/etc/%s/agent.conf", cluster_name);
+	if (n < 0 || (size_t)n >= sizeof default_agent_conf)
+		return -1;
+	n = snprintf(sim_cnf_path, sizeof sim_cnf_path,
+		"/etc/%s/simulation.cnf", cluster_name);
+	if (n < 0 || (size_t)n >= sizeof sim_cnf_path)
+		return -1;
+	n = snprintf(comm_cnf_path, sizeof comm_cnf_path,
+		"/etc/%s/communication.cnf", cluster_name);
+	if (n < 0 || (size_t)n >= sizeof comm_cnf_path)
+		return -1;
+	n = snprintf(msg_cnf_path, sizeof msg_cnf_path,
+		"/etc/%s/message.cnf", cluster_name);
+	if (n < 0 || (size_t)n >= sizeof msg_cnf_path)
+		return -1;
+	return 0;
+}
+
+/* Flag wins. An empty environment variable is the same as missing. */
+static int resolve_cluster(void)
+{
+	const char *env;
+
+	if (!cluster_from_flag) {
+		env = getenv("CLUSTER_NAME");
+		if (env != NULL && env[0] != '\0') {
+			if (copy_cluster(env) != 0)
+				return -1;
+		} else if (copy_cluster("gamed") != 0) {
+			return -1;
+		}
+	}
+	return build_cluster_paths();
+}
+
 static void usage(void)
 {
 	note(
-		"usage: gamed [--foreground] [--daemon] [--pidfile PATH]\n"
-		"             [--simulation PATH] [--communication PATH] [--message PATH]\n"
-		"             [--listen HOST:PORT] [--config PATH] [--user NAME]\n"
-		"             [--agent-host PATH] [--agent-worker PATH] [--agent-core PATH]\n"
-		"              [--agent-cnf PATH] [--agent-config PATH]\n");
+		"usage: masterd [--foreground] [--daemon] [--pidfile PATH]\n"
+		"               [--simulation PATH] [--communication PATH] [--message PATH]\n"
+		"               [--listen HOST:PORT] [--config PATH] [--user NAME]\n"
+		"               [--cluster-name NAME]\n"
+		"               [--agent-host PATH] [--agent-worker PATH] [--agent-core PATH]\n"
+		"               [--agent-cnf PATH] [--agent-config PATH]\n");
 }
 
 static int parse_listen(const char *text, char *host, size_t host_n, int *port)
@@ -844,6 +930,12 @@ static void parse_args(int argc, char **argv)
 			opt_listen = 1;
 		} else if (strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
 			copy_str(config_path, sizeof config_path, argv[++i]);
+		} else if (strcmp(argv[i], "--cluster-name") == 0 && i + 1 < argc) {
+			if (copy_cluster(argv[++i]) != 0) {
+				usage();
+				exit(2);
+			}
+			cluster_from_flag = 1;
 		} else if (strcmp(argv[i], "--user") == 0 && i + 1 < argc) {
 			user_name = argv[++i];
 		} else if (strcmp(argv[i], "--agent-host") == 0 && i + 1 < argc) {
@@ -869,13 +961,12 @@ static void parse_args(int argc, char **argv)
 }
 
 /* Root creates this directory once. The process does not. */
-#define LOG_DIR "/var/log/gamed"
 
 static int log_dir_ready(void)
 {
 	struct stat st;
 
-	if (stat(LOG_DIR, &st) != 0)
+	if (stat(log_dir, &st) != 0)
 		return 0;
 	return S_ISDIR(st.st_mode);
 }
@@ -923,30 +1014,30 @@ static int open_log_file(const char *path)
 
 static int master_log_fd(void)
 {
-	char path[160];
+	char path[PATH_MAX];
 	int n;
 
-	n = snprintf(path, sizeof path, LOG_DIR "/gamed.%s.log", topo.host_id);
+	n = snprintf(path, sizeof path, "%s/masterd.%s.log", log_dir, topo.host_id);
 	if (n < 0 || (size_t)n >= sizeof path)
 		return -1;
 	return open_log_file(path);
 }
 
 /* A terminal stays a terminal. A pipe stays a pipe. A log file, or
- * --daemon, uses LOG_DIR for every later line. game_id is the
+ * --daemon, uses log_dir for every later line. game_id is the
  * catalog id. The caller closes the fd after spawn.
  */
 static int open_pair_log(const char *program, uint64_t catalog_id)
 {
-	char path[160];
+	char path[PATH_MAX];
 	int n;
 
 	if (!log_dir_ready() || isatty(STDERR_FILENO))
 		return -1;
 	if (!daemon_mode && !stderr_is_file())
 		return -1;
-	n = snprintf(path, sizeof path, LOG_DIR "/%s.%s.%llu.log",
-		program, topo.host_id, (unsigned long long)catalog_id);
+	n = snprintf(path, sizeof path, "%s/%s.%s.%llu.log",
+		log_dir, program, topo.host_id, (unsigned long long)catalog_id);
 	if (n < 0 || (size_t)n >= sizeof path)
 		return -1;
 	return open_log_file(path);
@@ -975,16 +1066,16 @@ static void discard_output(void)
 		close(fd);
 }
 
+/* Detach only. The log file is opened after drop_user so a root
+ * start creates it as that account.
+ */
 static void become_daemon(void)
 {
 	pid_t pid;
 	int fd;
 
-	if (!daemon_mode) {
-		if (stderr_is_file())
-			attach_master_log();
+	if (!daemon_mode)
 		return;
-	}
 	pid = fork();
 	if (pid < 0)
 		die("fork failed");
@@ -1003,12 +1094,20 @@ static void become_daemon(void)
 		if (fd > STDERR_FILENO)
 			close(fd);
 	}
-	if (log_dir_ready()) {
-		attach_master_log();
+}
+
+static void take_master_log(void)
+{
+	if (!daemon_mode && !stderr_is_file())
+		return;
+	if (!log_dir_ready()) {
+		if (daemon_mode) {
+			note("no %s; stderr to /dev/null\n", log_dir);
+			discard_output();
+		}
 		return;
 	}
-	note("no %s; stderr to /dev/null\n", LOG_DIR);
-	discard_output();
+	attach_master_log();
 }
 
 static int drop_user(void)
@@ -2044,7 +2143,7 @@ static int spawn_on(struct pair *g, int listen_fd)
 	char comm_cwd[512];
 	char port_text[8];
 	char catalog_text[32];
-	char *sim_argv[16];
+	char *sim_argv[20];
 	int sim_argc = 0;
 	pid_t sim_pid = 0;
 	pid_t comm_pid = 0;
@@ -2098,6 +2197,8 @@ static int spawn_on(struct pair *g, int listen_fd)
 	sim_argv[sim_argc++] = g->database_name;
 	sim_argv[sim_argc++] = "--config";
 	sim_argv[sim_argc++] = g->config_path;
+	sim_argv[sim_argc++] = "--cnf";
+	sim_argv[sim_argc++] = sim_cnf_path;
 	sim_argv[sim_argc++] = NULL;
 	{
 		char *comm_argv[28];
@@ -2124,6 +2225,8 @@ static int spawn_on(struct pair *g, int listen_fd)
 		comm_argv[comm_argc++] = catalog_text;
 		comm_argv[comm_argc++] = "--config";
 		comm_argv[comm_argc++] = g->config_path;
+		comm_argv[comm_argc++] = "--cnf";
+		comm_argv[comm_argc++] = comm_cnf_path;
 		comm_argv[comm_argc++] = "--bus-read-fd";
 		comm_argv[comm_argc++] = "7";
 		comm_argv[comm_argc++] = "--bus-write-fd";
@@ -2140,6 +2243,8 @@ static int spawn_on(struct pair *g, int listen_fd)
 		msg_argv[msg_argc++] = msg_path;
 		msg_argv[msg_argc++] = "--database";
 		msg_argv[msg_argc++] = g->database_name;
+		msg_argv[msg_argc++] = "--cnf";
+		msg_argv[msg_argc++] = msg_cnf_path;
 		msg_argv[msg_argc++] = "--read-fd";
 		msg_argv[msg_argc++] = "8";
 		msg_argv[msg_argc++] = "--write-fd";
@@ -4042,12 +4147,12 @@ static struct plane *alloc_plane(uint64_t id, const char *config_name)
 
 static int plane_log_fd(const char *name)
 {
-	char path[160];
+	char path[PATH_MAX];
 	int n;
 
 	if (!log_dir_ready() || isatty(STDERR_FILENO))
 		return -1;
-	n = snprintf(path, sizeof path, LOG_DIR "/agent.%s.log", name);
+	n = snprintf(path, sizeof path, "%s/agent.%s.log", log_dir, name);
 	if (n < 0 || (size_t)n >= sizeof path)
 		return -1;
 	return open_log_file(path);
@@ -5534,6 +5639,10 @@ int main(int argc, char **argv)
 
 	setvbuf(stderr, NULL, _IOLBF, 0);
 	parse_args(argc, argv);
+	if (resolve_cluster() != 0) {
+		usage();
+		return 2;
+	}
 	if (load_settings() != 0)
 		return 1;
 	topo_rc = load_topology(&topo, 1);
@@ -5553,6 +5662,7 @@ int main(int argc, char **argv)
 	raise_nofile();
 	if (drop_user() != 0)
 		die("cannot drop user");
+	take_master_log();
 	sigemptyset(&block);
 	sigaddset(&block, SIGHUP);
 	sigaddset(&block, SIGTERM);
