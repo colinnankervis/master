@@ -3,7 +3,7 @@
 # Do not pass --daemon. Environment= is in this unit.
 
 [Unit]
-Description=gamed
+Description=masterd
 After=network-online.target
 Wants=network-online.target
 
@@ -11,7 +11,7 @@ Wants=network-online.target
 Type=simple
 User=sim
 Group=sim
-StandardError=append:/var/log/gamed/gamed.log
+StandardError=append:/var/log/gamed/masterd.log
 Environment=SIMULATION=/usr/local/bin/simulation
 Environment=COMMUNICATION=/usr/local/bin/communication
 Environment=PATH=/usr/local/bin:/usr/bin
@@ -20,7 +20,7 @@ Environment=AGENT_WORKER=/usr/local/bin/agentworker
 Environment=AGENT_CORE=/usr/local/bin/agent.core
 Environment=AGENT_CNF=/etc/gamed/agent.cnf
 Environment=SBCL_HOME=/usr/local/lib/sbcl
-ExecStart=/usr/local/bin/gamed
+ExecStart=/usr/local/bin/masterd
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5

@@ -4,13 +4,13 @@
 # Sample account is sim. Environment is /etc/conf.d/gamed.
 # Starts the foreground program. Do not add --daemon.
 
-name="gamed"
-description="gamed"
-command="/usr/local/bin/gamed"
+name="masterd"
+description="masterd"
+command="/usr/local/bin/masterd"
 command_user="sim:sim"
 command_background=true
 pidfile="/run/gamed.pid"
-error_log="/var/log/gamed/gamed.log"
+error_log="/var/log/gamed/masterd.log"
 supervisor=supervise-daemon
 respawn_delay=5
 # 5 allows several repetitions. Set 1 for one repetition of a

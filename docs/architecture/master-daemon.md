@@ -1,7 +1,7 @@
-gamed
-=====
+masterd
+=======
 
-gamed is the supervisor. It is the parent. One process on each game host. It has no
+masterd is the supervisor. It is the parent. One process on each game host. It has no
 public port. It talks to the LAN. When `core_daemons=yes` it spawns
 simulation, communication, and message for a game. Those children always
 run together. `core_daemons=no` starts none of them. When `agent=yes` it
@@ -11,7 +11,7 @@ agent alone. The keys `pair` and `triple` are refused. The rings are
 `docs/architecture/ruleset6.md`.
 It does not spawn a map daemon or a lock daemon.
 
-The name `sim_engine` is retired. This program is gamed, the supervisor. The
+The name `sim_engine` is retired. This program is masterd, the supervisor. The
 name `sim_worker` is retired too. Scheduled, spurious, and
 player-event work are threads inside the simulation daemon. The
 master does not spawn those threads.
@@ -570,14 +570,14 @@ listener's bind address and peer allowlist.
         init script uses. No setsid, no second fork. A terminal
         keeps its stdio. When stderr is already a file and
         /var/log/gamed is a directory, stdout and stderr move to
-        gamed.<host_id>.log. A pipe stays a pipe.
+        masterd.<host_id>.log. A pipe stays a pipe.
 
     --daemon
         Detach. Allowed from a terminal when the operator wants the
         shell back. The parent prints the pid to stdout and exits 0.
         The child calls setsid and chdir("/"). Stdin goes to
         /dev/null. When /var/log/gamed is a directory, stdout and
-        stderr go to gamed.<host_id>.log in that directory.
+        stderr go to masterd.<host_id>.log in that directory.
         host_id comes from the topology file. Each game's core_daemons then
         write simulation.<host_id>.<game_id>.log,
         communication.<host_id>.<game_id>.log, and
@@ -609,6 +609,16 @@ listener's bind address and peer allowlist.
         Optional file of the same settings. Flags override the file.
         SIGHUP rereads it, then replaces the core_daemons. The game config
         under /home/gamed is a different file.
+
+    --cluster-name NAME
+        Directory token. The default is `gamed`, also used when
+        `CLUSTER_NAME` is missing or empty. The flag wins over the
+        variable. The topology file is `/etc/<name>/<name>.conf`,
+        the control key is `/etc/<name>/control.key`, and logs go
+        in `/var/log/<name>/`. Children receive `--cnf` for
+        `simulation.cnf`, `communication.cnf`, and `message.cnf`
+        in that directory. The value is one path segment of
+        letters, digits, `_`, and `-`.
 
     --user NAME
         Drop to this user and group before the first spawn, when the
@@ -651,19 +661,19 @@ It writes a short banner to stderr, then the resolved paths, then a
 line when the listener is ready. Each line starts with the local
 time and the program name:
 
-    2026-10-25 12:00:00 gamed: supervise core_daemons=yes agent=yes
-    2026-10-25 12:00:00 gamed: foreground
-    2026-10-25 12:00:00 gamed: simulation:     /usr/local/bin/simulation
-    2026-10-25 12:00:00 gamed: communication:  /usr/local/bin/communication
-    2026-10-25 12:00:00 gamed: message:        /usr/local/bin/message
-    2026-10-25 12:00:00 gamed: plane host:     /usr/local/bin/agenthost
-    2026-10-25 12:00:00 gamed: agent worker:   /usr/local/bin/agentworker
-    2026-10-25 12:00:00 gamed: listen:         /run/gamed.sock
-    2026-10-25 12:00:00 gamed: PROTO_LAYOUT_VERSION 1
-    2026-10-25 12:00:00 gamed: PROTO_CONTROL_MAGIC CTL1
-    2026-10-25 12:00:00 gamed: PROTO_QUEUE_MAGIC QUE1
-    2026-10-25 12:00:00 gamed: PROTO_CONTROL_REGION_MAGIC REG1
-    2026-10-25 12:00:00 gamed: ready
+    2026-10-25 12:00:00 masterd: supervise core_daemons=yes agent=yes
+    2026-10-25 12:00:00 masterd: foreground
+    2026-10-25 12:00:00 masterd: simulation:     /usr/local/bin/simulation
+    2026-10-25 12:00:00 masterd: communication:  /usr/local/bin/communication
+    2026-10-25 12:00:00 masterd: message:        /usr/local/bin/message
+    2026-10-25 12:00:00 masterd: plane host:     /usr/local/bin/agenthost
+    2026-10-25 12:00:00 masterd: agent worker:   /usr/local/bin/agentworker
+    2026-10-25 12:00:00 masterd: listen:         /run/gamed.sock
+    2026-10-25 12:00:00 masterd: PROTO_LAYOUT_VERSION 1
+    2026-10-25 12:00:00 masterd: PROTO_CONTROL_MAGIC CTL1
+    2026-10-25 12:00:00 masterd: PROTO_QUEUE_MAGIC QUE1
+    2026-10-25 12:00:00 masterd: PROTO_CONTROL_REGION_MAGIC REG1
+    2026-10-25 12:00:00 masterd: ready
 
 The master does not link a ruleset. After the listener line it
 writes the layout magics it includes: `PROTO_LAYOUT_VERSION`,
@@ -686,9 +696,9 @@ program exits 0. A failed boot exits non-zero and leaves the message
 on stderr. No child is left behind, because the stop path still runs.
 
 --daemon from a terminal is the other choice. The parent prints one
-line, "YYYY-MM-DD HH:MM:SS gamed: pid NNNN", and exits 0 so the shell prompt returns.
+line, "YYYY-MM-DD HH:MM:SS masterd: pid NNNN", and exits 0 so the shell prompt returns.
 The child has no controlling terminal. When /var/log/gamed exists,
-later lines are in gamed.<host_id>.log. When it does not, stdout
+later lines are in masterd.<host_id>.log. When it does not, stdout
 and stderr go to /dev/null. The operator audit is a separate row
 in MariaDB. SIGINT no longer reaches it. SIGTERM and SIGHUP
 still do, from kill. Stopping it is:
@@ -712,9 +722,9 @@ children.
 The service scripts are `config/start-up/`. `docs/start-up.txt` is
 the install procedure. The scripts stay in the foreground.
 error_log, --output, and StandardError name
-/var/log/gamed/gamed.log for lines written before the topology
+/var/log/gamed/masterd.log for lines written before the topology
 file is read. When /var/log/gamed exists, the process then opens
-gamed.<host_id>.log, and each game's core_daemons open
+masterd.<host_id>.log, and each game's core_daemons open
 simulation.<host_id>.<game_id>.log,
 communication.<host_id>.<game_id>.log, and
 message.<host_id>.<game_id>.log. game_id is the catalog id.

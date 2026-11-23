@@ -21,7 +21,7 @@ else out. The sim user and the sim group must already exist.
 host_id comes from the topology file /etc/gamed/gamed.conf.
 game_id is the catalog id. The files are:
 
-    /var/log/gamed/gamed.<host_id>.log
+    /var/log/gamed/masterd.<host_id>.log
     /var/log/gamed/simulation.<host_id>.<game_id>.log
     /var/log/gamed/communication.<host_id>.<game_id>.log
     /var/log/gamed/message.<host_id>.<game_id>.log

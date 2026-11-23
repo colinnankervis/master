@@ -1,4 +1,4 @@
-# gamed. Protocol headers come from the protocol repo.
+# masterd. Protocol headers come from the protocol repo.
 # This program does not link a ruleset.
 CC := cc
 CFLAGS := -std=c11 -D_GNU_SOURCE -Wall -Wextra -Werror -I../protocol
@@ -8,13 +8,13 @@ CRYPTO_LIBS := $(shell pkg-config --libs libcrypto)
 
 .PHONY: all clean
 
-all: build/gamed
+all: build/masterd
 
 build:
 	mkdir -p build
 
-build/gamed: gamed.c | build
-	$(CC) $(CFLAGS) $(MYSQL_CFLAGS) -o $@ gamed.c $(MYSQL_LIBS) $(CRYPTO_LIBS) -lpthread
+build/masterd: masterd.c | build
+	$(CC) $(CFLAGS) $(MYSQL_CFLAGS) -o $@ masterd.c $(MYSQL_LIBS) $(CRYPTO_LIBS) -lpthread
 
 clean:
 	rm -rf build
