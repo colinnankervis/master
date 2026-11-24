@@ -2165,14 +2165,14 @@ static int spawn_on(struct pair *g, int listen_fd)
 	    join_path(comm_cwd, sizeof comm_cwd, home, "comm") != 0 ||
 	    require_dir(sim_cwd) != 0 || require_dir(comm_cwd) != 0)
 		goto fail;
-	memfd = memfd_create("gamed-ctl", MFD_CLOEXEC);
+	memfd = memfd_create("masterd-ctl", MFD_CLOEXEC);
 	if (memfd < 0 || ftruncate(memfd, sizeof(struct proto_control_region)) != 0)
 		goto fail;
-	mapfd = memfd_create("gamed-map", MFD_CLOEXEC);
+	mapfd = memfd_create("masterd-map", MFD_CLOEXEC);
 	if (mapfd < 0)
 		goto fail;
-	to_comm = memfd_create("gamed-to-comm", MFD_CLOEXEC);
-	to_msg = memfd_create("gamed-to-msg", MFD_CLOEXEC);
+	to_comm = memfd_create("masterd-to-comm", MFD_CLOEXEC);
+	to_msg = memfd_create("masterd-to-msg", MFD_CLOEXEC);
 	if (to_comm < 0 || to_msg < 0 || init_ring(to_comm) != 0 || init_ring(to_msg) != 0)
 		goto fail;
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sim_sv) != 0)
@@ -3034,9 +3034,14 @@ static int apply_game_schema(const char *database)
 		" id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,"
 		" process_name VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,"
 		" region_name VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,"
-		" current_occ INT UNSIGNED NOT NULL,"
-		" max_occ INT UNSIGNED NOT NULL,"
-		" threshold_pct TINYINT UNSIGNED NOT NULL,"
+		" current_occ INT UNSIGNED NULL DEFAULT NULL,"
+		" max_occ INT UNSIGNED NULL DEFAULT NULL,"
+		" threshold_pct TINYINT UNSIGNED NULL DEFAULT NULL,"
+		" gc_count BIGINT UNSIGNED NULL DEFAULT NULL,"
+		" gc_pause_ns BIGINT UNSIGNED NULL DEFAULT NULL,"
+		" gc_tasks BIGINT UNSIGNED NULL DEFAULT NULL,"
+		" gc_mailbox_full BIGINT UNSIGNED NULL DEFAULT NULL,"
+		" gc_bytes BIGINT UNSIGNED NULL DEFAULT NULL,"
 		" logged_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),"
 		" PRIMARY KEY (id),"
 		" KEY admin_log_region (process_name, region_name, logged_at)"

@@ -43,8 +43,8 @@ gamed.conf
     one stderr line names it. A missing
     required value is a fatal topology file.
 
-gamed.cnf
-    Mode 0400. MariaDB option file for gamed_provision. The
+masterd.cnf
+    Mode 0400. MariaDB option file for masterd_provision. The
     master passes it as the client default file. The sample
     uses the local socket.
 
@@ -62,7 +62,7 @@ agent.cnf
     to the plane host. The plane host and the worker read it for
     the game agent_log and the script selector. The plane host
     does not write core.operator_audit. The master writes that
-    table through gamed.cnf.
+    table through masterd.cnf.
 
 agent.conf
     Mode 0400. One catalog config_name per line. gamed

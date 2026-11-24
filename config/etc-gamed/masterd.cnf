@@ -1,0 +1,9 @@
+# Installed as /etc/gamed/masterd.cnf, mode 0400, owner sim.
+# The master passes this file to the MariaDB client.
+# The account is masterd_provision. Replace the password.
+
+[client]
+host=localhost
+socket=/run/mysqld/mysqld.sock
+user=masterd_provision
+password=replace-me
