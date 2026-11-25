@@ -2792,11 +2792,14 @@ static int apply_game_schema(const char *database)
 		" event_kind VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,"
 		" user_id BIGINT UNSIGNED NULL DEFAULT NULL,"
 		" agent_id BIGINT UNSIGNED NULL DEFAULT NULL,"
+		" ip VARCHAR(45) CHARACTER SET ascii COLLATE ascii_bin NULL DEFAULT NULL,"
+		" reason VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL DEFAULT NULL,"
 		" created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,"
 		" PRIMARY KEY (id),"
 		" KEY communication_log_user (user_id),"
 		" KEY communication_log_agent (agent_id),"
 		" CONSTRAINT communication_log_kind CHECK (event_kind IN ('request', 'connection', 'disconnection', 'denial', 'disconnect_client', 'disconnect_idle', 'disconnect_expiry', 'disconnect_second_login', 'disconnect_error', 'disconnect_kick')),"
+		" CONSTRAINT communication_log_reason CHECK (reason IS NULL OR reason IN ('timeout', 'short read', 'bad magic', 'bad version', 'bad type', 'bad size', 'bad reserved', 'unknown key', 'non-expiring', 'expired', 'database down', 'not a member', 'team membership', 'agent id', 'server full', 'caste')),"
 		" CONSTRAINT communication_log_user FOREIGN KEY (user_id) REFERENCES core.users (id)"
 		") ENGINE=InnoDB",
 
