@@ -356,6 +356,14 @@ This version does not add a map after the core_daemons are up. The map named
 in the config is already a descriptor at spawn. The children do not
 connect to each other.
 
+The unbuilt scaffold creates two empty memfds instead of the one
+map memfd on fd 5. Fd 9 is the queue slab. Fd 16 is the scaffold.
+Both are `dup2`'d onto those numbers in simulation and in
+communication. Message does not receive them. The master does not
+map them, does not `ftruncate` them, and does not pass a leaf
+policy. Fds 3, 4, 6, 7, and 8 stay. The layout is
+`protocol/docs/architecture/scaffold.md`.
+
 
 Spawn
 -----
