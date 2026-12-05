@@ -78,10 +78,10 @@ host, or an allowlisted peer.
 
 Opcodes are `create`, `start`, `stop`, `restart`, `delete`,
 `create-agent`, `delete-agent`, `start-agent`, `stop-agent`,
-`restart-agent`, and `reload-teams`. `create-family` and
+and `restart-agent`. `create-family` and
 `delete-family` are gone. Wire values 8 and 9 stay unused.
 Start-agent, stop-agent, and restart-agent stay 10, 11, and 12.
-`reload-teams` is 13. `read-config` is 14. It is not a catalog
+Wire value 13 was `reload-teams` and is refused. `read-config` is 14. It is not a catalog
 opcode string. The accept thread reads
 `<game_root>/<config_name>/<config_name>.conf` for the catalog id
 when `host_id` is this process, and replies on the same socket.
@@ -89,17 +89,14 @@ The reply type is 0 with the file bytes, at most 65536, 1 when
 the file is unavailable, or 2 when the actor is not an application
 admin. Name lengths on the request are 0. It does not enqueue, does
 not set `opcode`, and does not signal a child. `create-agent` and `delete-agent` may be
-sent by a game master of that catalog id. `reload-teams` may
-also be sent by that admin or that game master. It is a catalog
-opcode, not an agent opcode. It signals the message child and
-does not change catalog state. Enumeration of the bytes is
+sent by a game master of that catalog id. Enumeration of the bytes is
 left to the control protocol in the protocol repository. The
 payload is one `proto_control`, including `actor_user_id` after
 the shared key. That id is the `core.users` id of the person who
 asked. Zero is refused and the opcode is cleared. The first five
 opcodes require `application_admin` = 1. The master reads that
 flag through `core.user_is_application_admin`, a definer function,
-and has no `SELECT` on `core.users`. Create-agent, delete-agent, and reload-teams
+and has no `SELECT` on `core.users`. Create-agent and delete-agent
 allow that admin or a row in
 `core.membership` with
 `member_role` `master` for this catalog id. Anything else is
@@ -122,7 +119,7 @@ A refused control connection is one line on stderr. It names the
 peer and the check that failed: wrong peer, a peer that cannot be
 read, timeout, short read, bad magic, bad version, bad size, bad
 type, bad key, catalog id, or a name field that is too long. Bad
-type is an opcode outside the live set. Wire values 8 and 9
+type is an opcode outside the live set. Wire values 8, 9, and 13
 are unused and refused. That
 check closes the socket before the payload is read, so the
 catalog opcode stays set. The
