@@ -9,4 +9,4 @@ The message binary is resolved at startup with the other two: `MESSAGE`, the sup
 If any of the three dies, the master stops the other two and respawns all three. `core.hosts.core_daemons_supervise` is 1 when `core_daemons=yes`.
 The unbuilt scaffold phase still spawns these three children. The master creates the queue slab on fd 9 and the scaffold on fd 16, and does not pass leaf policy. Message still receives neither. The descriptors are `protocol/docs/architecture/scaffold.md`.
 
-The master's own SIGHUP still restarts the three children. It does not re-read `core_daemons` or `agent`. Control opcode `reload-teams` (13) sends SIGHUP only to the message child so it re-reads the team tables. It does not change catalog state and does not mark the game failed. An application admin, or a game master of that catalog id, may send it. If the message process is not running, the opcode is cleared and the game stays as it is.
+The master's own SIGHUP still restarts the three children. It does not re-read `core_daemons` or `agent`. Wire value 13 is refused. Message learns who is on a team from subscribe slots that communication posts at bind.

@@ -12,7 +12,7 @@
  * destroy-requested, stops the three children, drops that database,
  * and calls core.remove_game_row. Create-agent and delete-agent do
  * not change catalog state. They are agent_opcode values. Wire
- * values 8 and 9 are refused. read-config is 14. The accept
+ * values 8, 9, and 13 are refused. read-config is 14. The accept
  * thread reads one game config and replies. It does not enqueue
  * and does not set opcode. The master that supervises agents
  * writes the key file on this host, under agent/<name>.key. The
@@ -26,8 +26,8 @@
  * The same spawn creates two message rings and passes them to
  * communication and to the message process. Fd 7 is message to
  * communication. Fd 8 is communication to message. SIGHUP to this
- * process still restarts the children. SIGHUP to the message
- * process re-reads team tables.
+ * process still restarts the children. Message learns team
+ * subscribers from communication. Wire value 13 is refused.
  */
 
 #include "control/control.h"
@@ -4418,29 +4418,6 @@ static int agent_opcode_known(uint16_t opcode)
 	       opcode == PROTO_CONTROL_RESTART_AGENT;
 }
 
-/* Signals the message child only. Catalog state stays as it is. */
-static void do_reload_teams(uint64_t id, const struct row *row, const struct request *req)
-{
-	struct pair *g;
-
-	if (!host_ok(row, req) || !names_ok(row, req)) {
-		note("catalog %llu reload-teams does not match\n", (unsigned long long)id);
-		clear_opcode(id);
-		return;
-	}
-	g = find_id(id);
-	if (g == NULL || g->msg_pid <= 0) {
-		note("catalog %llu message process is not running\n", (unsigned long long)id);
-		clear_opcode(id);
-		return;
-	}
-	if (kill(g->msg_pid, SIGHUP) != 0)
-		note("catalog %llu message process: %s\n", (unsigned long long)id, strerror(errno));
-	else
-		note("catalog %llu teams reread\n", (unsigned long long)id);
-	clear_opcode(id);
-}
-
 static void handle_request(const struct request *req)
 {
 	struct row row;
@@ -4485,27 +4462,6 @@ static void handle_request(const struct request *req)
 		} else if (!actor_allowed(req, 0)) {
 			return;
 		}
-	} else if (req->opcode == PROTO_CONTROL_RELOAD_TEAMS) {
-		if (role_core_daemons != ROLE_YES) {
-			note("catalog %llu core_daemons is not supervised\n",
-				(unsigned long long)req->catalog_id);
-			clear_opcode(req->catalog_id);
-			return;
-		}
-		if (row.opcode_null) {
-			note("catalog %llu opcode is already clear\n",
-				(unsigned long long)req->catalog_id);
-			return;
-		}
-		if (opcode_of(row.opcode) != req->opcode) {
-			note("catalog %llu opcode does not match the frame\n",
-				(unsigned long long)req->catalog_id);
-			return;
-		}
-		if (!actor_allowed(req, 1))
-			return;
-		do_reload_teams(req->catalog_id, &row, req);
-		return;
 	} else {
 		if (role_core_daemons != ROLE_YES) {
 			note("catalog %llu core_daemons is not supervised\n",
@@ -4759,7 +4715,7 @@ static const char *read_fail(int rd)
 	return "short read";
 }
 
-/* 8 and 9 stay refused. reload-teams is 13. read-config is 14. */
+/* 8, 9, and 13 stay refused. read-config is 14. */
 static int control_type_ok(uint16_t type)
 {
 	if (type >= PROTO_CONTROL_CREATE && type <= PROTO_CONTROL_DELETE)
@@ -4768,7 +4724,7 @@ static int control_type_ok(uint16_t type)
 		return 1;
 	if (type >= PROTO_CONTROL_START_AGENT && type <= PROTO_CONTROL_RESTART_AGENT)
 		return 1;
-	if (type == PROTO_CONTROL_RELOAD_TEAMS || type == PROTO_CONTROL_READ_CONFIG)
+	if (type == PROTO_CONTROL_READ_CONFIG)
 		return 1;
 	return 0;
 }
@@ -5738,8 +5694,6 @@ static uint16_t opcode_of(const char *text)
 		return PROTO_CONTROL_STOP_AGENT;
 	if (strcmp(text, "restart-agent") == 0)
 		return PROTO_CONTROL_RESTART_AGENT;
-	if (strcmp(text, "reload-teams") == 0)
-		return PROTO_CONTROL_RELOAD_TEAMS;
 	return 0;
 }
 
