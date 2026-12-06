@@ -74,7 +74,8 @@ _Static_assert(sizeof(struct proto_control) == 184, "proto_control");
 #define TAKEN_MAX 256
 #define QUEUE_MAX 32
 #define LISTEN_FD 6
-#define MAP_FD 5
+#define QUEUE_FD 9
+#define SCAFFOLD_FD 16
 #define CONTROL_FD 4
 #define SUPERVISOR_FD 3
 /* message writes fd 7. communication writes fd 8. */
@@ -121,7 +122,8 @@ struct pair {
 	int sim_sup;
 	int comm_sup;
 	int memfd;
-	int mapfd;
+	int queue_fd;
+	int scaffold_fd;
 	int to_comm;
 	int to_msg;
 	int stopping;
@@ -1732,7 +1734,8 @@ static struct pair *alloc_pair(uint64_t id, const char *database, const char *co
 		pairs[i].used = 1;
 		pairs[i].catalog_id = id;
 		pairs[i].memfd = -1;
-		pairs[i].mapfd = -1;
+		pairs[i].queue_fd = -1;
+		pairs[i].scaffold_fd = -1;
 		pairs[i].sim_sup = -1;
 		pairs[i].comm_sup = -1;
 		pairs[i].to_comm = -1;
@@ -1758,7 +1761,8 @@ static void close_fd(int *fd)
 static void close_pair_fds(struct pair *g)
 {
 	close_fd(&g->memfd);
-	close_fd(&g->mapfd);
+	close_fd(&g->queue_fd);
+	close_fd(&g->scaffold_fd);
 	close_fd(&g->sim_sup);
 	close_fd(&g->comm_sup);
 	close_fd(&g->to_comm);
@@ -2064,16 +2068,83 @@ static int message_binary(void)
 	return 0;
 }
 
+static int child_target_fd(int fd)
+{
+	return fd == STDOUT_FILENO || fd == STDERR_FILENO || fd == SUPERVISOR_FD ||
+	       fd == CONTROL_FD || fd == LISTEN_FD || fd == MSG_TO_COMM_FD ||
+	       fd == COMM_TO_MSG_FD || fd == QUEUE_FD || fd == SCAFFOLD_FD;
+}
+
+/* The control memfd is fd 9 once the logging connection is open, and
+ * fd 9 is the queue slot. Dup2 of the queue onto 9, then close of the
+ * original memfd number, closes the queue. Copy any source that sits
+ * on a child slot aside before those slots are filled.
+ */
+static int park_source(posix_spawn_file_actions_t *fa, int fd, int *hi,
+		       const int *held, int nheld)
+{
+	int park;
+	int i;
+
+	if (fd < 0)
+		return -1;
+	if (!child_target_fd(fd))
+		return fd;
+	park = *hi;
+	for (;;) {
+		int clash = child_target_fd(park);
+
+		for (i = 0; i < nheld && !clash; i++) {
+			if (held[i] == park)
+				clash = 1;
+		}
+		if (!clash)
+			break;
+		park++;
+	}
+	posix_spawn_file_actions_adddup2(fa, fd, park);
+	posix_spawn_file_actions_addclose(fa, fd);
+	*hi = park + 1;
+	return park;
+}
+
 static int spawn_child(const char *path, char **argv, const char *cwd,
-		       int sup_fd, int memfd, int mapfd,
+		       int sup_fd, int memfd, int queue_fd, int scaffold_fd,
 		       int game_fd, int log_fd, int to_comm, int to_msg, pid_t *pid)
 {
 	posix_spawn_file_actions_t fa;
 	posix_spawnattr_t attr;
+	int held[8];
+	int nheld = 0;
+	int hi = 32;
+	int src_log;
+	int src_sup;
+	int src_mem;
+	int src_queue;
+	int src_scaffold;
+	int src_game;
+	int src_to_comm;
+	int src_to_msg;
 	int rc;
 
 	if (cwd == NULL || cwd[0] == '\0')
 		return -1;
+	if (log_fd >= 0)
+		held[nheld++] = log_fd;
+	if (sup_fd >= 0)
+		held[nheld++] = sup_fd;
+	if (memfd >= 0)
+		held[nheld++] = memfd;
+	if (queue_fd >= 0)
+		held[nheld++] = queue_fd;
+	if (scaffold_fd >= 0)
+		held[nheld++] = scaffold_fd;
+	if (game_fd >= 0)
+		held[nheld++] = game_fd;
+	if (to_comm >= 0)
+		held[nheld++] = to_comm;
+	if (to_msg >= 0)
+		held[nheld++] = to_msg;
 	posix_spawn_file_actions_init(&fa);
 	rc = posix_spawn_file_actions_addchdir_np(&fa, cwd);
 	if (rc != 0) {
@@ -2081,38 +2152,48 @@ static int spawn_child(const char *path, char **argv, const char *cwd,
 		posix_spawn_file_actions_destroy(&fa);
 		return -1;
 	}
-	/* Copy the log onto 1 and 2 before any action that might reuse
-	 * the log fd number for the supervisor socket.
-	 */
-	if (log_fd >= 0) {
-		posix_spawn_file_actions_adddup2(&fa, log_fd, STDOUT_FILENO);
-		posix_spawn_file_actions_adddup2(&fa, log_fd, STDERR_FILENO);
-		posix_spawn_file_actions_addclose(&fa, log_fd);
+	src_log = park_source(&fa, log_fd, &hi, held, nheld);
+	src_sup = park_source(&fa, sup_fd, &hi, held, nheld);
+	src_mem = park_source(&fa, memfd, &hi, held, nheld);
+	src_queue = park_source(&fa, queue_fd, &hi, held, nheld);
+	src_scaffold = park_source(&fa, scaffold_fd, &hi, held, nheld);
+	src_game = park_source(&fa, game_fd, &hi, held, nheld);
+	src_to_comm = park_source(&fa, to_comm, &hi, held, nheld);
+	src_to_msg = park_source(&fa, to_msg, &hi, held, nheld);
+	if (src_log >= 0) {
+		posix_spawn_file_actions_adddup2(&fa, src_log, STDOUT_FILENO);
+		posix_spawn_file_actions_adddup2(&fa, src_log, STDERR_FILENO);
 	}
-	if (sup_fd >= 0)
-		posix_spawn_file_actions_adddup2(&fa, sup_fd, SUPERVISOR_FD);
-	if (memfd >= 0)
-		posix_spawn_file_actions_adddup2(&fa, memfd, CONTROL_FD);
-	if (mapfd >= 0)
-		posix_spawn_file_actions_adddup2(&fa, mapfd, MAP_FD);
-	if (game_fd >= 0)
-		posix_spawn_file_actions_adddup2(&fa, game_fd, LISTEN_FD);
-	if (to_comm >= 0)
-		posix_spawn_file_actions_adddup2(&fa, to_comm, MSG_TO_COMM_FD);
-	if (to_msg >= 0)
-		posix_spawn_file_actions_adddup2(&fa, to_msg, COMM_TO_MSG_FD);
-	if (sup_fd >= 0 && sup_fd != SUPERVISOR_FD)
-		posix_spawn_file_actions_addclose(&fa, sup_fd);
-	if (memfd >= 0 && memfd != CONTROL_FD)
-		posix_spawn_file_actions_addclose(&fa, memfd);
-	if (mapfd >= 0 && mapfd != MAP_FD)
-		posix_spawn_file_actions_addclose(&fa, mapfd);
-	if (game_fd >= 0 && game_fd != LISTEN_FD)
-		posix_spawn_file_actions_addclose(&fa, game_fd);
-	if (to_comm >= 0 && to_comm != MSG_TO_COMM_FD)
-		posix_spawn_file_actions_addclose(&fa, to_comm);
-	if (to_msg >= 0 && to_msg != COMM_TO_MSG_FD)
-		posix_spawn_file_actions_addclose(&fa, to_msg);
+	if (src_sup >= 0)
+		posix_spawn_file_actions_adddup2(&fa, src_sup, SUPERVISOR_FD);
+	if (src_mem >= 0)
+		posix_spawn_file_actions_adddup2(&fa, src_mem, CONTROL_FD);
+	if (src_queue >= 0)
+		posix_spawn_file_actions_adddup2(&fa, src_queue, QUEUE_FD);
+	if (src_scaffold >= 0)
+		posix_spawn_file_actions_adddup2(&fa, src_scaffold, SCAFFOLD_FD);
+	if (src_game >= 0)
+		posix_spawn_file_actions_adddup2(&fa, src_game, LISTEN_FD);
+	if (src_to_comm >= 0)
+		posix_spawn_file_actions_adddup2(&fa, src_to_comm, MSG_TO_COMM_FD);
+	if (src_to_msg >= 0)
+		posix_spawn_file_actions_adddup2(&fa, src_to_msg, COMM_TO_MSG_FD);
+	if (src_log >= 0 && src_log != STDOUT_FILENO && src_log != STDERR_FILENO)
+		posix_spawn_file_actions_addclose(&fa, src_log);
+	if (src_sup >= 0 && src_sup != SUPERVISOR_FD)
+		posix_spawn_file_actions_addclose(&fa, src_sup);
+	if (src_mem >= 0 && src_mem != CONTROL_FD)
+		posix_spawn_file_actions_addclose(&fa, src_mem);
+	if (src_queue >= 0 && src_queue != QUEUE_FD)
+		posix_spawn_file_actions_addclose(&fa, src_queue);
+	if (src_scaffold >= 0 && src_scaffold != SCAFFOLD_FD)
+		posix_spawn_file_actions_addclose(&fa, src_scaffold);
+	if (src_game >= 0 && src_game != LISTEN_FD)
+		posix_spawn_file_actions_addclose(&fa, src_game);
+	if (src_to_comm >= 0 && src_to_comm != MSG_TO_COMM_FD)
+		posix_spawn_file_actions_addclose(&fa, src_to_comm);
+	if (src_to_msg >= 0 && src_to_msg != COMM_TO_MSG_FD)
+		posix_spawn_file_actions_addclose(&fa, src_to_msg);
 	spawn_attr(&attr);
 	rc = posix_spawn(pid, path, &fa, &attr, (char *const *)argv, (char *const *)child_env);
 	posix_spawn_file_actions_destroy(&fa);
@@ -2131,7 +2212,8 @@ static int spawn_on(struct pair *g, int listen_fd)
 	int sim_sv[2] = {-1, -1};
 	int comm_sv[2] = {-1, -1};
 	int memfd = -1;
-	int mapfd = -1;
+	int queue_fd = -1;
+	int scaffold_fd = -1;
 	int sim_log = -1;
 	int comm_log = -1;
 	int msg_log = -1;
@@ -2143,7 +2225,7 @@ static int spawn_on(struct pair *g, int listen_fd)
 	char comm_cwd[512];
 	char port_text[8];
 	char catalog_text[32];
-	char *sim_argv[20];
+	char *sim_argv[24];
 	int sim_argc = 0;
 	pid_t sim_pid = 0;
 	pid_t comm_pid = 0;
@@ -2168,8 +2250,9 @@ static int spawn_on(struct pair *g, int listen_fd)
 	memfd = memfd_create("masterd-ctl", MFD_CLOEXEC);
 	if (memfd < 0 || ftruncate(memfd, sizeof(struct proto_control_region)) != 0)
 		goto fail;
-	mapfd = memfd_create("masterd-map", MFD_CLOEXEC);
-	if (mapfd < 0)
+	queue_fd = memfd_create("masterd-queue", MFD_CLOEXEC);
+	scaffold_fd = memfd_create("masterd-scaffold", MFD_CLOEXEC);
+	if (queue_fd < 0 || scaffold_fd < 0)
 		goto fail;
 	to_comm = memfd_create("masterd-to-comm", MFD_CLOEXEC);
 	to_msg = memfd_create("masterd-to-msg", MFD_CLOEXEC);
@@ -2187,12 +2270,12 @@ static int spawn_on(struct pair *g, int listen_fd)
 	sim_argv[sim_argc++] = "3";
 	sim_argv[sim_argc++] = "--control-fd";
 	sim_argv[sim_argc++] = "4";
-	if (mapfd >= 0) {
-		sim_argv[sim_argc++] = "--map-fd";
-		sim_argv[sim_argc++] = "5";
-		sim_argv[sim_argc++] = "--map";
-		sim_argv[sim_argc++] = map_path;
-	}
+	sim_argv[sim_argc++] = "--queue-fd";
+	sim_argv[sim_argc++] = "9";
+	sim_argv[sim_argc++] = "--scaffold-fd";
+	sim_argv[sim_argc++] = "16";
+	sim_argv[sim_argc++] = "--map";
+	sim_argv[sim_argc++] = map_path;
 	sim_argv[sim_argc++] = "--database";
 	sim_argv[sim_argc++] = g->database_name;
 	sim_argv[sim_argc++] = "--config";
@@ -2211,10 +2294,10 @@ static int spawn_on(struct pair *g, int listen_fd)
 		comm_argv[comm_argc++] = "3";
 		comm_argv[comm_argc++] = "--control-fd";
 		comm_argv[comm_argc++] = "4";
-		if (mapfd >= 0) {
-			comm_argv[comm_argc++] = "--map-fd";
-			comm_argv[comm_argc++] = "5";
-		}
+		comm_argv[comm_argc++] = "--queue-fd";
+		comm_argv[comm_argc++] = "9";
+		comm_argv[comm_argc++] = "--scaffold-fd";
+		comm_argv[comm_argc++] = "16";
 		comm_argv[comm_argc++] = "--listen-fd";
 		comm_argv[comm_argc++] = "6";
 		comm_argv[comm_argc++] = "--port";
@@ -2234,11 +2317,11 @@ static int spawn_on(struct pair *g, int listen_fd)
 		comm_argv[comm_argc++] = NULL;
 		sim_log = open_pair_log("simulation", g->catalog_id);
 		comm_log = open_pair_log("communication", g->catalog_id);
-		if (spawn_child(sim_path, sim_argv, sim_cwd, sim_sv[1], memfd, mapfd, -1,
-				sim_log, -1, -1, &sim_pid) != 0)
+		if (spawn_child(sim_path, sim_argv, sim_cwd, sim_sv[1], memfd, queue_fd,
+				scaffold_fd, -1, sim_log, -1, -1, &sim_pid) != 0)
 			goto fail;
-		if (spawn_child(comm_path, comm_argv, comm_cwd, comm_sv[1], memfd, mapfd,
-				listen_fd, comm_log, to_comm, to_msg, &comm_pid) != 0)
+		if (spawn_child(comm_path, comm_argv, comm_cwd, comm_sv[1], memfd, queue_fd,
+				scaffold_fd, listen_fd, comm_log, to_comm, to_msg, &comm_pid) != 0)
 			goto fail;
 		msg_argv[msg_argc++] = msg_path;
 		msg_argv[msg_argc++] = "--database";
@@ -2251,7 +2334,7 @@ static int spawn_on(struct pair *g, int listen_fd)
 		msg_argv[msg_argc++] = "7";
 		msg_argv[msg_argc++] = NULL;
 		msg_log = open_pair_log("message", g->catalog_id);
-		if (spawn_child(msg_path, msg_argv, home, -1, -1, -1, -1, msg_log, to_comm,
+		if (spawn_child(msg_path, msg_argv, home, -1, -1, -1, -1, -1, msg_log, to_comm,
 				to_msg, &msg_pid) != 0)
 			goto fail;
 		close_fd(&sim_log);
@@ -2265,7 +2348,10 @@ static int spawn_on(struct pair *g, int listen_fd)
 	sim_sv[1] = -1;
 	comm_sv[1] = -1;
 	g->memfd = memfd;
-	g->mapfd = mapfd;
+	g->queue_fd = queue_fd;
+	g->scaffold_fd = scaffold_fd;
+	queue_fd = -1;
+	scaffold_fd = -1;
 	g->sim_sup = sim_sv[0];
 	g->comm_sup = comm_sv[0];
 	g->to_comm = to_comm;
@@ -2327,7 +2413,8 @@ fail:
 	}
 	close_fd(&listen_fd);
 	close_fd(&memfd);
-	close_fd(&mapfd);
+	close_fd(&queue_fd);
+	close_fd(&scaffold_fd);
 	close_fd(&to_comm);
 	close_fd(&to_msg);
 	close_fd(&sim_log);

@@ -338,11 +338,11 @@ the simulation working directory to `<game>/sim` and the
 communication working directory to `<game>/comm`. The master's own
 working directory stays `/`. Start requires both directories and
 does not require `agent`. The control memfd is
-fd 4. This version passes one map memfd on fd 5. A master that has
-not yet learned that map's size creates the memfd empty. The
-simulation `ftruncate`s it, publishes the size in the control
-region, and only then publishes ready. The communication daemon
-maps the published size after it sees ready.
+fd 4. The master creates two more empty memfds, `masterd-queue` and
+`masterd-scaffold`. It does not map them and does not `ftruncate`
+them. Simulation `ftruncate`s both, publishes the scaffold length in
+`map[0].nbytes`, and only then publishes ready. Communication maps
+that length after it sees ready.
 
 The simulation is the only initializer. If any of the core_daemons
 exits, including when simulation exits before ready, the master
@@ -353,12 +353,10 @@ This version does not add a map after the core_daemons are up. The map named
 in the config is already a descriptor at spawn. The children do not
 connect to each other.
 
-The unbuilt scaffold creates two empty memfds instead of the one
-map memfd on fd 5. Fd 9 is the queue slab. Fd 16 is the scaffold.
-Both are `dup2`'d onto those numbers in simulation and in
-communication. Message does not receive them. The master does not
-map them, does not `ftruncate` them, and does not pass a leaf
-policy. Fds 3, 4, 6, 7, and 8 stay. The layout is
+Fd 9 is the queue slab. Fd 16 is the scaffold. Both are `dup2`'d
+onto those numbers in simulation and in communication. Message does
+not receive them. The master does not pass a leaf policy. Fds 3, 4,
+6, 7, and 8 stay. Fd 5 is unused. The layout is
 `protocol/docs/architecture/scaffold.md`.
 
 
@@ -371,11 +369,13 @@ a child. A forked copy of this process would not be a fresh
 simulation or communication program.
 
 The simulation receives the resolved config path, the game database
-name, `--control-fd 4`, `--map-fd 5`, and `--supervisor-fd 3`. The
-communication child receives the port, the database name, the same
-fd flags, and `--config`. Children do not re-read the
-catalog to discover their config. An operator does not type this
-command line. The master builds it.
+name, `--supervisor-fd 3`, `--control-fd 4`, `--queue-fd 9`,
+`--scaffold-fd 16`, and `--map` set to the store directory. The
+communication child receives the port, the database name,
+`--queue-fd 9`, `--scaffold-fd 16`, and `--config`. It does not
+receive `--map`. Children do not re-read the catalog to discover
+their config. An operator does not type this command line. The
+master builds it.
 
 Each child also receives its end of a unix socketpair on fd 3, the
 supervision socket. The master keeps the other end. It is not the
