@@ -2222,7 +2222,6 @@ static int spawn_on(struct pair *g, int listen_fd)
 	char map_path[512];
 	char home[512];
 	char sim_cwd[512];
-	char comm_cwd[512];
 	char port_text[8];
 	char catalog_text[32];
 	char *sim_argv[24];
@@ -2244,8 +2243,7 @@ static int spawn_on(struct pair *g, int listen_fd)
 		goto fail;
 	if (conf_dir(g->config_path, home, sizeof home) != 0 ||
 	    join_path(sim_cwd, sizeof sim_cwd, home, "sim") != 0 ||
-	    join_path(comm_cwd, sizeof comm_cwd, home, "comm") != 0 ||
-	    require_dir(sim_cwd) != 0 || require_dir(comm_cwd) != 0)
+	    require_dir(sim_cwd) != 0)
 		goto fail;
 	memfd = memfd_create("masterd-ctl", MFD_CLOEXEC);
 	if (memfd < 0 || ftruncate(memfd, sizeof(struct proto_control_region)) != 0)
@@ -2320,7 +2318,7 @@ static int spawn_on(struct pair *g, int listen_fd)
 		if (spawn_child(sim_path, sim_argv, sim_cwd, sim_sv[1], memfd, queue_fd,
 				scaffold_fd, -1, sim_log, -1, -1, &sim_pid) != 0)
 			goto fail;
-		if (spawn_child(comm_path, comm_argv, comm_cwd, comm_sv[1], memfd, queue_fd,
+		if (spawn_child(comm_path, comm_argv, home, comm_sv[1], memfd, queue_fd,
 				scaffold_fd, listen_fd, comm_log, to_comm, to_msg, &comm_pid) != 0)
 			goto fail;
 		msg_argv[msg_argc++] = msg_path;
@@ -2828,7 +2826,7 @@ static int apply_game_schema(const char *database)
 		"CREATE TABLE IF NOT EXISTS `%s`.player_profile ("
 		" user_id BIGINT UNSIGNED NOT NULL,"
 		" display_name VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL DEFAULT NULL,"
-		" belief_map TINYINT(1) NOT NULL DEFAULT 0,"
+		" team_map TINYINT(1) NOT NULL DEFAULT 0,"
 		" spawn_x INT NULL DEFAULT NULL,"
 		" spawn_y INT NULL DEFAULT NULL,"
 		" created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,"
@@ -2836,7 +2834,7 @@ static int apply_game_schema(const char *database)
 		" PRIMARY KEY (user_id),"
 		" CONSTRAINT player_profile_name_shape CHECK ("
 		" display_name IS NULL OR display_name REGEXP '^[A-Za-z][A-Za-z0-9_]{0,31}$'),"
-		" CONSTRAINT player_profile_belief_map CHECK (belief_map IN (0, 1)),"
+		" CONSTRAINT player_profile_team_map CHECK (team_map IN (0, 1)),"
 		" CONSTRAINT player_profile_spawn_pair CHECK ("
 		" (spawn_x IS NULL AND spawn_y IS NULL) OR"
 		" (spawn_x IS NOT NULL AND spawn_y IS NOT NULL)),"
@@ -3012,13 +3010,13 @@ static int apply_game_schema(const char *database)
 		"CREATE TABLE IF NOT EXISTS `%s`.agent_profile ("
 		" agent_id BIGINT UNSIGNED NOT NULL,"
 		" agent_name VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,"
-		" belief_map TINYINT(1) NOT NULL DEFAULT 0,"
+		" team_map TINYINT(1) NOT NULL DEFAULT 0,"
 		" created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,"
 		" updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
 		" PRIMARY KEY (agent_id),"
 		" CONSTRAINT agent_profile_name_shape CHECK ("
 		" agent_name REGEXP '^[A-Za-z][A-Za-z0-9_]{0,31}$'),"
-		" CONSTRAINT agent_profile_belief_map CHECK (belief_map IN (0, 1)),"
+		" CONSTRAINT agent_profile_team_map CHECK (team_map IN (0, 1)),"
 		" CONSTRAINT agent_profile_agent FOREIGN KEY (agent_id) REFERENCES `%s`.agent (id)"
 		" ON DELETE CASCADE"
 		") ENGINE=InnoDB",

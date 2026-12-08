@@ -252,7 +252,7 @@ the raw bytes, not of the hex text. The write uses a temporary
 `.<agent_name>.key.tmp`, fsync, then `rename`. After
 the agent row is inserted, and before `rename`, it inserts
 `agent_profile` with that `agent_id` and the same `agent_name`.
-`belief_map` stays 0. If that insert fails, the agent row
+`team_map` stays 0. If that insert fails, the agent row
 is deleted and the temporary file is removed. If the agent insert
 fails, the temporary file is removed and the opcode is cleared.
 Errno 1062, a duplicate `agent_name`, is the same log line. Other insert and
@@ -335,9 +335,9 @@ up by name, and no lock process sits on the path.
 Spawn file actions `dup2` the descriptors onto the fds named in the
 child's command line and close the originals. The same actions set
 the simulation working directory to `<game>/sim` and the
-communication working directory to `<game>/comm`. The master's own
-working directory stays `/`. Start requires both directories and
-does not require `agent`. The control memfd is
+communication working directory to the game directory. The master's own
+working directory stays `/`. Start requires `<game>/sim`. It does
+not require `<game>/comm` or `agent`. The control memfd is
 fd 4. The master creates two more empty memfds, `masterd-queue` and
 `masterd-scaffold`. It does not map them and does not `ftruncate`
 them. Simulation `ftruncate`s both, publishes the scaffold length in
