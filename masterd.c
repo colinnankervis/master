@@ -1972,13 +1972,13 @@ static int take_game_conf(const char *key, const char *value, void *ctx)
 	copy_str(dir, sizeof dir, m->config);
 	slash = strrchr(dir, '/');
 	if (slash == NULL || slash == dir) {
-		note("config path has no directory\n");
+		note("config path has no directory in %s\n", m->config);
 		return -1;
 	}
 	*slash = '\0';
 	nw = snprintf(m->out, m->out_n, "%s/sim/%s", dir, value);
 	if (nw < 0 || (size_t)nw >= m->out_n) {
-		note("map path is too long\n");
+		note("map path is too long in %s\n", m->config);
 		return -1;
 	}
 	m->map_found = 1;
@@ -2108,7 +2108,7 @@ static int park_source(posix_spawn_file_actions_t *fa, int fd, int *hi,
 	return park;
 }
 
-static int spawn_child(const char *path, char **argv, const char *cwd,
+static int spawn_child(const char *path, uint64_t catalog_id, char **argv, const char *cwd,
 		       int sup_fd, int memfd, int queue_fd, int scaffold_fd,
 		       int game_fd, int log_fd, int to_comm, int to_msg, pid_t *pid)
 {
@@ -2199,13 +2199,14 @@ static int spawn_child(const char *path, char **argv, const char *cwd,
 	posix_spawn_file_actions_destroy(&fa);
 	posix_spawnattr_destroy(&attr);
 	if (rc != 0) {
-		note("posix_spawn %s: %s\n", path, strerror(rc));
+		note("catalog %llu posix_spawn %s: %s\n",
+		     (unsigned long long)catalog_id, path, strerror(rc));
 		return -1;
 	}
 	return 0;
 }
 
-static void note_exit(pid_t pid, int status);
+static void note_exit(pid_t pid, int status, uint64_t catalog_id, const char *config_name);
 
 static int spawn_on(struct pair *g, int listen_fd)
 {
@@ -2315,11 +2316,12 @@ static int spawn_on(struct pair *g, int listen_fd)
 		comm_argv[comm_argc++] = NULL;
 		sim_log = open_pair_log("simulation", g->catalog_id);
 		comm_log = open_pair_log("communication", g->catalog_id);
-		if (spawn_child(sim_path, sim_argv, sim_cwd, sim_sv[1], memfd, queue_fd,
+		if (spawn_child(sim_path, g->catalog_id, sim_argv, sim_cwd, sim_sv[1], memfd, queue_fd,
 				scaffold_fd, -1, sim_log, -1, -1, &sim_pid) != 0)
 			goto fail;
-		if (spawn_child(comm_path, comm_argv, home, comm_sv[1], memfd, queue_fd,
-				scaffold_fd, listen_fd, comm_log, to_comm, to_msg, &comm_pid) != 0)
+		if (spawn_child(comm_path, g->catalog_id, comm_argv, home, comm_sv[1], memfd,
+				queue_fd, scaffold_fd, listen_fd, comm_log, to_comm, to_msg,
+				&comm_pid) != 0)
 			goto fail;
 		msg_argv[msg_argc++] = msg_path;
 		msg_argv[msg_argc++] = "--database";
@@ -2332,8 +2334,8 @@ static int spawn_on(struct pair *g, int listen_fd)
 		msg_argv[msg_argc++] = "7";
 		msg_argv[msg_argc++] = NULL;
 		msg_log = open_pair_log("message", g->catalog_id);
-		if (spawn_child(msg_path, msg_argv, home, -1, -1, -1, -1, -1, msg_log, to_comm,
-				to_msg, &msg_pid) != 0)
+		if (spawn_child(msg_path, g->catalog_id, msg_argv, home, -1, -1, -1, -1, -1, msg_log,
+				to_comm, to_msg, &msg_pid) != 0)
 			goto fail;
 		close_fd(&sim_log);
 		close_fd(&comm_log);
@@ -2359,15 +2361,15 @@ static int spawn_on(struct pair *g, int listen_fd)
 	g->pending_respawn = 0;
 	g->stopping = 0;
 	if (waitpid(sim_pid, &status, WNOHANG) == sim_pid) {
-		note_exit(sim_pid, status);
+		note_exit(sim_pid, status, g->catalog_id, NULL);
 		sim_pid = 0;
 	}
 	if (waitpid(comm_pid, &status, WNOHANG) == comm_pid) {
-		note_exit(comm_pid, status);
+		note_exit(comm_pid, status, g->catalog_id, NULL);
 		comm_pid = 0;
 	}
 	if (msg_pid > 0 && waitpid(msg_pid, &status, WNOHANG) == msg_pid) {
-		note_exit(msg_pid, status);
+		note_exit(msg_pid, status, g->catalog_id, NULL);
 		msg_pid = 0;
 	}
 	g->sim_pid = sim_pid;
@@ -2434,13 +2436,15 @@ static int bring_up(struct pair *g, int exact_port, int from_command)
 	if (exact_port > 0) {
 		fd = listen_on(exact_port);
 		if (fd < 0) {
-			note("bind %d failed: %s\n", exact_port, strerror(errno));
+			note("catalog %llu bind %d failed: %s\n",
+			     (unsigned long long)g->catalog_id, exact_port, strerror(errno));
 			return ACT_ERR;
 		}
 	} else {
 		fd = bind_lowest(g->catalog_id, &port);
 		if (fd < 0) {
-			note("game port range is exhausted\n");
+			note("catalog %llu game port range is exhausted\n",
+			     (unsigned long long)g->catalog_id);
 			return ACT_ERR;
 		}
 	}
@@ -2531,12 +2535,49 @@ static int reap_plane(pid_t pid)
 	return 1;
 }
 
-static void note_exit(pid_t pid, int status)
+static void note_exit(pid_t pid, int status, uint64_t catalog_id, const char *config_name)
 {
-	if (WIFEXITED(status))
-		note("pid %ld exited %d\n", (long)pid, WEXITSTATUS(status));
-	else if (WIFSIGNALED(status))
-		note("pid %ld signal %d\n", (long)pid, WTERMSIG(status));
+	int exited;
+	int code;
+
+	if (WIFEXITED(status)) {
+		exited = 1;
+		code = WEXITSTATUS(status);
+	} else if (WIFSIGNALED(status)) {
+		exited = 0;
+		code = WTERMSIG(status);
+	} else {
+		return;
+	}
+	if (config_name == NULL && catalog_id == 0) {
+		struct plane *plane = find_plane_pid(pid);
+		struct pair *g;
+
+		if (plane != NULL)
+			config_name = plane->config_name;
+		else if ((g = find_pid(pid)) != NULL)
+			catalog_id = g->catalog_id;
+	}
+	if (config_name != NULL && config_name[0] != '\0') {
+		if (exited)
+			note("plane host %s pid %ld exited %d\n", config_name, (long)pid, code);
+		else
+			note("plane host %s pid %ld signal %d\n", config_name, (long)pid, code);
+		return;
+	}
+	if (catalog_id != 0) {
+		if (exited)
+			note("catalog %llu pid %ld exited %d\n",
+			     (unsigned long long)catalog_id, (long)pid, code);
+		else
+			note("catalog %llu pid %ld signal %d\n",
+			     (unsigned long long)catalog_id, (long)pid, code);
+		return;
+	}
+	if (exited)
+		note("pid %ld exited %d\n", (long)pid, code);
+	else
+		note("pid %ld signal %d\n", (long)pid, code);
 }
 
 static void reap(void)
@@ -2548,7 +2589,7 @@ static void reap(void)
 
 		if (pid <= 0)
 			break;
-		note_exit(pid, status);
+		note_exit(pid, status, 0, NULL);
 		if (reap_plane(pid))
 			continue;
 		g = find_pid(pid);
@@ -4281,7 +4322,7 @@ static int spawn_plane(uint64_t id, const char *config_name)
 	}
 	n = snprintf(dir, sizeof dir, "%s/%s/agent", topo.game_root, config_name);
 	if (topo.game_root[0] != '/' || n < 0 || (size_t)n >= sizeof dir) {
-		note("plane host path refused\n");
+		note("plane host %s path refused\n", config_name);
 		return -1;
 	}
 	if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) {
@@ -4290,7 +4331,7 @@ static int spawn_plane(uint64_t id, const char *config_name)
 	}
 	p = alloc_plane(id, config_name);
 	if (p == NULL) {
-		note("plane host table is full\n");
+		note("plane host %s table is full\n", config_name);
 		return -1;
 	}
 	argv[0] = plane_path;
@@ -4323,13 +4364,13 @@ static int spawn_plane(uint64_t id, const char *config_name)
 	if (log_fd >= 0)
 		close(log_fd);
 	if (rc != 0) {
-		note("posix_spawn %s: %s\n", plane_path, strerror(rc));
+		note("plane host %s posix_spawn %s: %s\n", config_name, plane_path, strerror(rc));
 		p->used = 0;
 		p->pid = 0;
 		return -1;
 	}
 	if (waitpid(pid, &status, WNOHANG) == pid) {
-		note_exit(pid, status);
+		note_exit(pid, status, 0, config_name);
 		p->used = 0;
 		p->pid = 0;
 		return -1;
